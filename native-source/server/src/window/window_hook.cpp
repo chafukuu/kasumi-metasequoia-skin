@@ -4,6 +4,7 @@
 #include "settings/settings_launcher.h"
 #include "utils/window_utils.h"
 #include "window/floating_toolbar_presenter.h"
+#include "window/tray_menu_presenter.h"
 #include "defines/globals.h"
 #include "defines/defines.h"
 #include "watchdog/watchdog_protocol.h"
@@ -20,6 +21,7 @@ std::atomic<int> g_caps_lock{0};
 // Low-level hooks get every typematic repeat of a held key with no repeat
 // flag, but Windows toggles Caps Lock only on the first press.
 bool g_caps_key_held = false;
+bool g_menu_escape_held = false;
 
 void PublishServerCapsLockState(int enabled)
 {
@@ -63,6 +65,22 @@ void RestartServerProcess()
 
 LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam)
 {
+    if (nCode == HC_ACTION && reinterpret_cast<KBDLLHOOKSTRUCT *>(lParam)->vkCode == VK_ESCAPE)
+    {
+        const bool released = wParam == WM_KEYUP || wParam == WM_SYSKEYUP;
+        if (g_menu_escape_held)
+        {
+            if (released)
+                g_menu_escape_held = false;
+            return 1;
+        }
+        if (!released && TrayMenuPresenter::Instance().IsLiveSDMenuOpen())
+        {
+            g_menu_escape_held = true;
+            HideLiveSDContextMenu();
+            return 1;
+        }
+    }
     if (nCode == HC_ACTION && (wParam == WM_KEYUP || wParam == WM_SYSKEYUP) &&
         reinterpret_cast<KBDLLHOOKSTRUCT *>(lParam)->vkCode == VK_CAPITAL)
     {
@@ -173,9 +191,7 @@ LRESULT CALLBACK LowLevelMouseProc(int nCode, WPARAM wParam, LPARAM lParam)
             if (!PtInRect(&rc, pt))
             {
                 FTB_DIAG_LOGF(L"menu hide on click-outside {}", DescribeTrayMenuHostState());
-                ShowWindow(global_hwnd_menu, SW_HIDE);
-                UnhookWindowsHookEx(g_mouseHook);
-                g_mouseHook = nullptr;
+                TrayMenuPresenter::Instance().Hide();
             }
         }
     }

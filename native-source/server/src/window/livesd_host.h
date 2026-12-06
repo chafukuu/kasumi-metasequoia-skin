@@ -44,6 +44,9 @@ bool HandleInputModeStateMessage(LPARAM payload);
 void SetCandidateAnchor(const RECT &cardPixels, float scale);
 void ClearCandidateAnchor();
 void SyncTopmost();
+bool IsLive2DMode();
+bool IsLive2DAvailable();
+bool ToggleLive2D();
 FrameTimingTelemetry GetFrameTimingTelemetry();
 void Shutdown();
 } // namespace LiveSDHost

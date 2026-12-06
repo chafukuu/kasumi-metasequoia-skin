@@ -61,26 +61,25 @@ struct VisibleBounds
 class Model
 {
   public:
-    explicit Model(Settings settings = {}) : settings_(Sanitize(settings))
+    explicit Model(Settings settings = {})
+        : settings_(Sanitize(settings)),
+          boundaryJumpPeakDip_((std::min)(settings_.height * 0.26, settings_.footY - settings_.height))
     {
         Reset(0.0);
     }
 
-    void Reset(double nowMs)
+    void Reset(double nowMs, bool preserveMomentum = false)
     {
         nowMs = SafeTime(nowMs, 0.0);
+        if (preserveMomentum)
+            Advance(nowMs);
         timeMs_ = nowMs;
-        lastPulseMs_ = nowMs;
-        hasPulse_ = false;
-        intervalCount_ = 0;
-        intervalCursor_ = 0;
-        intervals_.fill(250.0);
-        tempoMs_ = 250.0;
-        targetTempoMs_ = 250.0;
-        continuousPulses_ = 0;
-        activity_ = 0.0;
-        velocity_ = 0.0;
-        velocityY_ = 0.0;
+        if (!preserveMomentum)
+        {
+            ClearMovement();
+            direction_ = 1;
+            directionY_ = -1;
+        }
         xDip_ = settings_.stageWidth * 0.5;
         yDip_ = settings_.footY;
         candidateWidthDip_ = settings_.stageWidth;
@@ -92,19 +91,14 @@ class Model
         displayBoundaryMode_ = false;
         phase_ = 0.0;
         breathPhase_ = 0.0;
-        direction_ = 1;
-        directionY_ = -1;
-        facing_ = 1;
-        turnFrom_ = 1;
-        turnTo_ = 1;
+        facing_ = direction_;
+        turnFrom_ = facing_;
+        turnTo_ = facing_;
         turning_ = false;
         turnStartMs_ = nowMs;
         turnHopStarted_ = false;
-        turnInterruptedEnter_ = false;
-        enterActionActive_ = false;
-        enterActionStartMs_ = nowMs;
-        enterRecoveryActive_ = false;
-        enterRecoveryStartMs_ = nowMs;
+        highJump_ = false;
+        reverseOnLanding_ = false;
         state_ = State::Idle;
         stateStartMs_ = nowMs;
         specialUntilMs_ = nowMs;
@@ -115,6 +109,23 @@ class Model
         blendFrom_ = weights_;
         random_ = 0x4C534431U;
         nextIdleMs_ = nowMs + IdleHoldMs();
+    }
+
+    // A language switch starts a fresh typing cadence. Clearing the stored
+    // pulse as well as the speed prevents the old input from accelerating again.
+    void ClearMovement()
+    {
+        lastPulseMs_ = timeMs_;
+        hasPulse_ = false;
+        intervalCount_ = 0;
+        intervalCursor_ = 0;
+        intervals_.fill(250.0);
+        tempoMs_ = 250.0;
+        targetTempoMs_ = 250.0;
+        continuousPulses_ = 0;
+        activity_ = 0.0;
+        speed_ = 0.0;
+        verticalSpeed_ = 0.0;
     }
 
     void SetCandidateAnchorVisible(bool visible)
@@ -202,7 +213,6 @@ class Model
         if (!enabled)
         {
             yDip_ = settings_.footY;
-            velocityY_ = 0.0;
         }
     }
 
@@ -285,7 +295,6 @@ class Model
         if (!std::isfinite(xDip))
             return;
         xDip_ = std::clamp(xDip, MovementLeft(), MovementRight());
-        velocity_ = 0.0;
     }
 
     void SetPositionDip(double xDip, double yDip)
@@ -294,7 +303,6 @@ class Model
         if (std::isfinite(yDip))
         {
             yDip_ = std::clamp(yDip, MovementTop(), MovementBottom());
-            velocityY_ = 0.0;
         }
     }
 
@@ -305,12 +313,10 @@ class Model
         if (std::isfinite(xDip))
         {
             xDip_ = xDip;
-            velocity_ = 0.0;
         }
         if (std::isfinite(yDip))
         {
             yDip_ = yDip;
-            velocityY_ = 0.0;
         }
     }
 
@@ -392,31 +398,25 @@ class Model
             ObservedTempoMs() <= kHappyEnterIntervalMs)
         {
             autoHappy_ = true;
-            if (turning_ && !enterActionActive_)
+            if (turning_)
                 deferredHappy_ = true;
             else
                 BeginState(State::Happy, nowMs);
         }
     }
 
-    // Enter keeps walking and pose timers running, but a boundary turn owns
-    // the transform. Discard Enter during a turn; never queue it for later.
+    // A low jump already in flight keeps its landing. On simultaneous contact
+    // Enter gets the takeoff; repeated presses never queue a second jump.
     void Enter(double nowMs)
     {
         if (!std::isfinite(nowMs) || nowMs < timeMs_)
             return;
         nowMs = SafeTime(nowMs, timeMs_);
-        Advance(nowMs);
-        if (turning_)
-            return;
-        if (ShouldSuppressEnterNearLeftBoundary())
-            return;
-        if (!enterActionActive_)
-        {
-            enterActionStartMs_ = nowMs;
-            enterActionActive_ = true;
-            enterRecoveryActive_ = false;
-        }
+        Advance(nowMs, true);
+        if (!turning_)
+            BeginTurn(-facing_, nowMs, true);
+        else if (!highJump_ && turnStartMs_ == nowMs)
+            highJump_ = true; // Enter and contact on the same tick own one takeoff.
     }
 
     // Explicit four-state control is useful to a debug host; it never creates
@@ -437,10 +437,13 @@ class Model
     {
         Advance(SafeTime(nowMs, timeMs_));
         Pose pose = BuildPose(timeMs_);
-        if (enterActionActive_)
-            FitAerialPoseToStage(&pose);
         FitVisiblePoseToStage(&pose);
         return pose;
+    }
+
+    double ExtraJumpHeadroomDip() const
+    {
+        return (kEnterHeightFactor - 1.0) * boundaryJumpPeakDip_;
     }
 
     // Keep the three flips and main flight on their authored timeline, then
@@ -460,10 +463,10 @@ class Model
         int facing = facing_;
         double actionJump = 0.0;
         double actionScaleY = 1.0;
-        double actionRotation = 0.0;
-        const double turnElapsed = nowMs - turnStartMs_;
-        const double turnHopBlend = turning_ ? Smooth((turnElapsed - kTurnHopStartMs) / kTurnHopBlendMs) : 0.0;
-        if (turning_)
+        const bool sampleTurn = turning_ && (includeEnter || !highJump_);
+        const double turnElapsed = (nowMs - turnStartMs_) / TurnTimeScale();
+        const double turnHopBlend = sampleTurn ? Smooth((turnElapsed - kTurnHopStartMs) / kTurnHopBlendMs) : 0.0;
+        if (sampleTurn)
         {
             const double progress = std::clamp(turnElapsed / kTurnPresetDurationMs, 0.0, 1.0);
             const double axis = AxisFlipScaleAt(progress);
@@ -472,11 +475,6 @@ class Model
             facing = turnFrom_ * (axis < 0.0 ? -1 : 1);
             turnWidth = std::abs(axis);
             SampleAxisAction(progress, &actionJump, &actionScaleY);
-        }
-        if (enterActionActive_ && includeEnter)
-        {
-            const double progress = std::clamp((nowMs - enterActionStartMs_) / kEnterDurationMs, 0.0, 1.0);
-            SampleAerialAction(progress, &actionJump, &actionScaleY, &actionRotation);
         }
         Pose pose;
         pose.xDip = xDip_;
@@ -488,16 +486,16 @@ class Model
         const double idleBob = (1.65 + 1.15 * breath) * (1.0 - 0.7 * activity_);
         pose.jumpDip = settings_.height * 0.055 * hop * activity_ + idleBob;
         const double widthScale = 1.0 + activity_ * (0.026 * landing - 0.024 * hop);
-        const double walkingWidthBlend = turning_ ? 1.0 - Smooth(turnElapsed / kTurnPoseBlendMs) + turnHopBlend : 1.0;
+        const double walkingWidthBlend = sampleTurn ? 1.0 - Smooth(turnElapsed / kTurnPoseBlendMs) + turnHopBlend : 1.0;
         // Keep a visible axis through the mirror handoff. Do not hard-clamp
         // the curve near a fixed width: that clamp introduced a discontinuous
         // width snap when entering and leaving the narrow region.
-        const double minimumWidth = turning_ ? 0.18 : 0.22;
+        const double minimumWidth = sampleTurn ? 0.18 : 0.22;
         pose.scaleX = static_cast<double>(facing) *
                       (std::max)(minimumWidth, turnWidth * (1.0 + (widthScale - 1.0) * walkingWidthBlend));
         pose.scaleY = 1.0 + activity_ * (0.035 * hop - 0.028 * landing) + 0.015 * breath * (1.0 - 0.7 * activity_);
         pose.rotationDeg = 2.2 * std::sin(phase_) * activity_ + 1.1 * breath * (1.0 - 0.7 * activity_);
-        if (turning_)
+        if (sampleTurn)
         {
             if (turnElapsed >= kTurnHopStartMs)
             {
@@ -512,25 +510,8 @@ class Model
                 const double blend = Smooth(turnElapsed / kTurnPoseBlendMs);
                 pose.jumpDip += (actionJump - pose.jumpDip) * blend;
                 pose.scaleY += (actionScaleY - pose.scaleY) * blend;
-                pose.rotationDeg = turnInterruptedEnter_ ? 0.0 : pose.rotationDeg * (1.0 - blend);
+                pose.rotationDeg *= 1.0 - blend;
             }
-        }
-        if (enterActionActive_ && includeEnter)
-        {
-            pose.jumpDip = actionJump;
-            pose.scaleY = actionScaleY;
-            pose.rotationDeg = actionRotation;
-            // The aerial preset keeps the sprite facing forward; preserve the
-            // current side while the in-plane rotation does the work.
-            pose.scaleX = static_cast<double>(facing_) * (std::max)(0.22, widthScale);
-        }
-        else if (enterRecoveryActive_ && includeEnter && !turning_)
-        {
-            // Natural Enter landing retains its separate recovery contract.
-            const double blend = Smooth((nowMs - enterRecoveryStartMs_) / kEnterRecoveryMs);
-            pose.jumpDip *= blend;
-            pose.scaleY = 1.0 + (pose.scaleY - 1.0) * blend;
-            pose.rotationDeg *= blend;
         }
         pose.weights = weights_;
         return pose;
@@ -551,8 +532,13 @@ class Model
     static constexpr double kTurnHopStartMs = 630.0;
     static constexpr double kTurnHopBlendMs = 90.0;
     static constexpr double kTurnDurationMs = kTurnHopStartMs + kTurnHopBlendMs;
-    static constexpr double kEnterDurationMs = 1600.0;
-    static constexpr double kEnterRecoveryMs = 120.0;
+    static constexpr double kEnterPresetDurationMs = 1340.0;
+    static constexpr double kEnterHeightFactor = 3.0;
+
+    double TurnTimeScale() const
+    {
+        return highJump_ ? kEnterPresetDurationMs / kTurnPresetDurationMs : 1.0;
+    }
     static constexpr double kTurnPoseBlendMs = 84.0;
 
     static double SafeTime(double value, double fallback)
@@ -593,25 +579,6 @@ class Model
     static double Follow(double value, double target, double dtMs, double timeConstantMs)
     {
         return target + (value - target) * std::exp(-dtMs / timeConstantMs);
-    }
-
-    double AxisActionJumpPeakDip() const
-    {
-        // 220/210 source pixels map through the sprite scale, but the stage
-        // only has footY-height DIP above the unjumped canvas.  Keep every
-        // action frame inside the configured stage instead of clipping the
-        // head when a skin uses the current 246 DIP canvas.
-        const double headroom = (std::max)(0.0, settings_.footY - settings_.height);
-        return (std::min)(headroom, settings_.height * 0.26);
-    }
-
-    double AerialActionJumpPeakDip() const
-    {
-        // At the apex the imported spin stretches vertically by 4.5%. Reserve
-        // that extra height before lifting the feet so an upright 360-degree
-        // frame stays inside the canvas as well.
-        const double headroom = (std::max)(0.0, settings_.footY - settings_.height * 1.045);
-        return (std::min)(headroom, settings_.height * 0.26);
     }
 
     static double AxisFlipScaleAt(double progress)
@@ -667,7 +634,8 @@ class Model
         else if (progress < flightEnd)
         {
             const double air = (progress - takeoffEnd) / (flightEnd - takeoffEnd);
-            localJump = AxisActionJumpPeakDip() * std::pow(std::sin(kPi * air), 1.8);
+            localJump =
+                boundaryJumpPeakDip_ * (highJump_ ? kEnterHeightFactor : 1.0) * std::pow(std::sin(kPi * air), 1.8);
             localScaleY = 1.0 - landingSquash * Smooth((air - 0.88) / 0.12);
         }
         else
@@ -680,52 +648,6 @@ class Model
         }
         *jump = (std::max)(0.0, localJump);
         *scaleY = localScaleY;
-    }
-
-    void SampleAerialAction(double progress, double *jump, double *scaleY, double *rotation) const
-    {
-        if (!jump || !scaleY || !rotation)
-            return;
-        constexpr double duration = 1.6;
-        constexpr double ratio = duration / 4.8;
-        constexpr double anticipationEnd = 0.45 * ratio;
-        constexpr double flightEnd = 2.55 * ratio;
-        constexpr double landingEnd = 3.10 * ratio;
-        constexpr double landingSquash = 0.14;
-        double localJump = 0.0;
-        double localScaleY = 1.0;
-        double localRotation = 0.0;
-        const double time = std::clamp(progress, 0.0, 1.0) * duration;
-        if (time < anticipationEnd)
-        {
-            const double anticipation = time / anticipationEnd;
-            localScaleY = 1.0 - 0.12 * std::sin(kPi * anticipation);
-        }
-        else if (time < flightEnd)
-        {
-            const double air = (time - anticipationEnd) / (flightEnd - anticipationEnd);
-            const double arc = 4.0 * air * (1.0 - air);
-            localJump = AerialActionJumpPeakDip() * arc;
-            localRotation = 360.0 * 2.0 * Smooth(air);
-            localScaleY = 1.0 + 0.045 * std::sin(kPi * air);
-        }
-        else if (time < landingEnd)
-        {
-            const double landing = Smooth((time - flightEnd) / (landingEnd - flightEnd));
-            localRotation = 720.0;
-            localScaleY = 1.0 - landingSquash * std::sin(kPi * landing) * std::exp(-1.8 * landing);
-        }
-        else
-        {
-            const double tail = std::clamp((time - landingEnd) / (duration - landingEnd), 0.0, 1.0);
-            const double idlePhase = 0.5 + 0.5 * std::sin(2.0 * kPi * tail - kPi / 2.0);
-            (void)idlePhase;
-            localJump = 1.5 * std::pow(std::sin(kPi * tail), 2.0);
-            localRotation = 720.0;
-        }
-        *jump = (std::max)(0.0, localJump);
-        *scaleY = localScaleY;
-        *rotation = localRotation;
     }
 
     struct ProjectedBounds
@@ -798,25 +720,6 @@ class Model
         return cardLeft + (std::max)(1.0, CandidateMovementWidthDip() - settings_.rightBoundaryInset);
     }
 
-    double LeftBoundaryEnterGuardDip() const
-    {
-        if (displayBoundaryMode_)
-            return 0.0;
-        // Bound the guard so a narrow candidate still retains a full mascot
-        // lane between its original left limit and the inset right limit.
-        const double availableInset =
-            CandidateMovementWidthDip() - settings_.rightBoundaryInset - settings_.width - 2.0;
-        return (std::min)(settings_.rightBoundaryInset, (std::max)(0.0, availableInset));
-    }
-
-    bool ShouldSuppressEnterNearLeftBoundary() const
-    {
-        if (direction_ >= 0)
-            return false;
-        const double guard = LeftBoundaryEnterGuardDip();
-        return guard > 0.0 && xDip_ - MovementLeft() <= guard;
-    }
-
     double HorizontalPadding() const
     {
         return (std::min)(1.0, (TravelRight() - TravelLeft()) * 0.25);
@@ -839,37 +742,6 @@ class Model
         if (top > bottom)
             top = bottom = (top + bottom) * 0.5;
         return {top, bottom};
-    }
-
-    void FitAerialPoseToStage(Pose *pose) const
-    {
-        if (!pose)
-            return;
-        // The fixed LiveSD stage is deliberately compact.  A rotated rectangle
-        // is wider/taller than the upright sprite, especially during the high
-        // point of the Enter action. Narrow the horizontal axis only as needed
-        // to keep its projected source rectangle on the transparent stage. The
-        // factor is continuous in jump height and rotation, so no clipped frame
-        // or one-frame resize is exposed to the compositor.
-        const double radians = pose->rotationDeg * kPi / 180.0;
-        const double halfWidth = settings_.width * 0.5;
-        const double halfHeight = settings_.height * 0.5 * std::abs(pose->scaleY);
-        const double centreX = pose->xDip;
-        const double centreY = pose->yDip - pose->jumpDip - settings_.height * 0.5;
-        const double horizontalMargin = (std::max)(0.0, (std::min)(centreX, settings_.stageWidth - centreX));
-        const double verticalMargin = (std::max)(0.0, (std::min)(centreY, settings_.stageHeight - centreY));
-        const double absCos = std::abs(std::cos(radians));
-        const double absSin = std::abs(std::sin(radians));
-        const double horizontalRoom = horizontalMargin - absSin * halfHeight;
-        const double verticalRoom = verticalMargin - absCos * halfHeight;
-        const double byHorizontal = absCos * halfWidth > 0.0 ? horizontalRoom / (absCos * halfWidth) : 1.0;
-        const double byVertical = absSin * halfWidth > 0.0 ? verticalRoom / (absSin * halfWidth) : 1.0;
-        // Leave a sub-pixel numerical margin so an exact tangent does not turn
-        // into a negative coordinate after the Direct2D double-to-float path.
-        const double fit = std::clamp((std::min)(byHorizontal, byVertical), 0.0, 1.0) * (1.0 - 1.0e-12);
-        // The GitHub fit can reach zero at a real screen edge. Preserve a
-        // visible axis there; the alpha fit below translates only as needed.
-        pose->scaleX = std::copysign((std::max)(0.22, (std::min)(std::abs(pose->scaleX), fit)), pose->scaleX);
     }
 
     void FitVisiblePoseToStage(Pose *pose) const
@@ -971,25 +843,20 @@ class Model
             nextIdleMs_ = nowMs + IdleHoldMs();
     }
 
-    void BeginTurn(int direction, double nowMs)
+    void BeginTurn(int direction, double nowMs, bool highJump = false)
     {
-        if (direction == direction_)
-            return;
-        direction_ = direction;
+        highJump_ = highJump;
+        reverseOnLanding_ = highJump;
+        if (!highJump)
+            direction_ = direction;
         turnFrom_ = facing_;
-        turnTo_ = direction;
+        turnTo_ = -facing_;
         turnStartMs_ = nowMs;
         turnHopStarted_ = false;
         turning_ = true;
-        turnInterruptedEnter_ = enterActionActive_;
-        // A moving aerial action can reach an edge. The turn immediately
-        // replaces it, with no aerial tail or delayed Enter after landing.
-        enterActionActive_ = false;
-        enterRecoveryActive_ = false;
-        velocity_ = 0.0;
     }
 
-    void Step(double nowMs, double dtMs)
+    void Step(double nowMs, double dtMs, bool enterRequested)
     {
         tempoMs_ = Follow(tempoMs_, targetTempoMs_, dtMs, 180.0);
         const double nextCandidateWidth = Follow(candidateWidthDip_, targetCandidateWidthDip_, dtMs, 90.0);
@@ -1015,27 +882,26 @@ class Model
             activity_ = 0.0;
         const double periodMs = std::clamp(tempoMs_ * 2.0, 280.0, 900.0);
         double phaseDtMs = dtMs;
-        if (turning_ && !turnHopStarted_ && nowMs - turnStartMs_ >= kTurnHopStartMs)
+        if (turning_ && !turnHopStarted_ && nowMs - turnStartMs_ >= kTurnHopStartMs * TurnTimeScale())
         {
             phase_ = 0.0;
-            phaseDtMs = nowMs - (turnStartMs_ + kTurnHopStartMs);
+            phaseDtMs = nowMs - (turnStartMs_ + kTurnHopStartMs * TurnTimeScale());
             turnHopStarted_ = true;
         }
         phase_ = std::fmod(phase_ + 2.0 * kPi * phaseDtMs / periodMs, 2.0 * kPi);
         breathPhase_ = std::fmod(breathPhase_ + 2.0 * kPi * dtMs / 2600.0, 2.0 * kPi);
         UpdateWeights(nowMs);
         const double pace = 0.72 + 0.36 * std::clamp((600.0 - tempoMs_) / 450.0, 0.0, 1.0);
-        const double targetVelocity = static_cast<double>(direction_) * settings_.width * pace * activity_;
-        velocity_ = Follow(velocity_, targetVelocity, dtMs, 145.0);
-        const double targetVelocityY =
-            displayBoundaryMode_ ? static_cast<double>(directionY_) * settings_.height * 0.48 * pace * activity_ : 0.0;
-        velocityY_ = Follow(velocityY_, targetVelocityY, dtMs, 180.0);
-        if (activity_ == 0.0 && std::abs(velocity_) < 0.001)
-            velocity_ = 0.0;
+        const double targetSpeed = settings_.width * pace * activity_;
+        speed_ = Follow(speed_, targetSpeed, dtMs, 145.0);
+        const double targetVerticalSpeed = displayBoundaryMode_ ? settings_.height * 0.48 * pace * activity_ : 0.0;
+        verticalSpeed_ = Follow(verticalSpeed_, targetVerticalSpeed, dtMs, 180.0);
+        if (activity_ == 0.0 && speed_ < 0.001)
+            speed_ = 0.0;
         {
-            xDip_ += velocity_ * dtMs * 0.001;
+            xDip_ += direction_ * speed_ * dtMs * 0.001;
             if (displayBoundaryMode_)
-                yDip_ += velocityY_ * dtMs * 0.001;
+                yDip_ += directionY_ * verticalSpeed_ * dtMs * 0.001;
             else
                 yDip_ = settings_.footY;
             // Test the same transformed visible pixels that are drawn this
@@ -1046,15 +912,16 @@ class Model
             const auto horizontal = HorizontalLimits(bounds);
             const auto vertical = VerticalLimits(bounds);
             xDip_ = std::clamp(xDip_, horizontal[0], horizontal[1]);
-            if (!turning_ && std::abs(velocity_) > 1.0e-6 && horizontal[1] > horizontal[0] + 0.01)
+            if (speed_ > 1.0e-6 && horizontal[1] > horizontal[0] + 0.01)
             {
-                if (xDip_ >= horizontal[1] && direction_ > 0)
+                const bool hitEdge = direction_ > 0 ? xDip_ >= horizontal[1] : xDip_ <= horizontal[0];
+                if (hitEdge && (turning_ || !enterRequested))
                 {
-                    BeginTurn(-1, nowMs);
-                }
-                else if (xDip_ <= horizontal[0] && direction_ < 0)
-                {
-                    BeginTurn(1, nowMs);
+                    const int inward = -direction_;
+                    if (!turning_)
+                        BeginTurn(inward, nowMs);
+                    direction_ = inward;
+                    reverseOnLanding_ = false;
                 }
             }
             if (displayBoundaryMode_)
@@ -1063,12 +930,10 @@ class Model
                 if (yDip_ >= vertical[1] && directionY_ > 0)
                 {
                     directionY_ = -1;
-                    velocityY_ = -std::abs(velocityY_);
                 }
                 else if (yDip_ <= vertical[0] && directionY_ < 0)
                 {
                     directionY_ = 1;
-                    velocityY_ = std::abs(velocityY_);
                 }
             }
             // Starting a turn replaces the ordinary hop with its authored
@@ -1082,21 +947,16 @@ class Model
                 yDip_ = std::clamp(yDip_, turnedVertical[0], turnedVertical[1]);
             }
         }
-        if (turning_ && nowMs - turnStartMs_ >= kTurnDurationMs)
+        if (turning_ && nowMs - turnStartMs_ >= kTurnDurationMs * TurnTimeScale())
         {
             facing_ = turnTo_;
+            if (reverseOnLanding_)
+                direction_ = -direction_;
+            highJump_ = false;
             turning_ = false;
             // The next hop is already underway. Preserve its phase and full
             // amplitude; there is no grounded recovery frame after the turn.
         }
-        if (enterActionActive_ && nowMs - enterActionStartMs_ >= kEnterDurationMs)
-        {
-            enterActionActive_ = false;
-            enterRecoveryActive_ = true;
-            enterRecoveryStartMs_ = enterActionStartMs_ + kEnterDurationMs;
-        }
-        if (enterRecoveryActive_ && nowMs - enterRecoveryStartMs_ >= kEnterRecoveryMs)
-            enterRecoveryActive_ = false;
         const bool deferStateForTurn = turning_;
         const bool hasTempo = intervalCount_ >= kHappyMinimumTempoSamples;
         const bool typingFast = hasPulse_ && hasTempo && ObservedTempoMs() <= kHappyExitIntervalMs &&
@@ -1124,7 +984,7 @@ class Model
         UpdateWeights(nowMs);
     }
 
-    void Advance(double nowMs)
+    void Advance(double nowMs, bool enterRequested = false)
     {
         if (nowMs <= timeMs_)
             return;
@@ -1135,16 +995,17 @@ class Model
         const double integrate = (std::min)(elapsed, 250.0);
         if (elapsed > 1000.0)
         {
-            velocity_ = 0.0;
-            velocityY_ = 0.0;
-            activity_ = 0.0;
+            const double skipped = elapsed - integrate;
+            speed_ = Follow(speed_, 0.0, skipped, 145.0);
+            verticalSpeed_ = Follow(verticalSpeed_, 0.0, skipped, 180.0);
+            activity_ = Follow(activity_, 0.0, skipped, 260.0);
         }
         double cursor = nowMs - integrate;
         while (cursor < nowMs)
         {
             const double dt = (std::min)(16.0, nowMs - cursor);
             cursor += dt;
-            Step(cursor, dt);
+            Step(cursor, dt, enterRequested);
         }
         timeMs_ = nowMs;
     }
@@ -1159,6 +1020,7 @@ class Model
     }};
 
     Settings settings_;
+    double boundaryJumpPeakDip_;
     double timeMs_ = 0.0;
     double lastPulseMs_ = 0.0;
     bool hasPulse_ = false;
@@ -1169,8 +1031,8 @@ class Model
     double targetTempoMs_ = 250.0;
     unsigned continuousPulses_ = 0;
     double activity_ = 0.0;
-    double velocity_ = 0.0;
-    double velocityY_ = 0.0;
+    double speed_ = 0.0;
+    double verticalSpeed_ = 0.0;
     double xDip_ = 0.0;
     double yDip_ = 0.0;
     double candidateLeftDip_ = 0.0;
@@ -1190,11 +1052,8 @@ class Model
     bool turning_ = false;
     double turnStartMs_ = 0.0;
     bool turnHopStarted_ = false;
-    bool turnInterruptedEnter_ = false;
-    bool enterActionActive_ = false;
-    double enterActionStartMs_ = 0.0;
-    bool enterRecoveryActive_ = false;
-    double enterRecoveryStartMs_ = 0.0;
+    bool highJump_ = false;
+    bool reverseOnLanding_ = false;
     State state_ = State::Idle;
     double stateStartMs_ = 0.0;
     double specialUntilMs_ = 0.0;

@@ -9,6 +9,8 @@
 #include "utils/window_utils.h"
 #include "window/candidate_animation_scheduler.h"
 #include "window/combo_alpha_coverage.h"
+#include "window/ime_windows.h"
+#include "window/live2d_overlay.h"
 #include "window/livesd_combo.h"
 #include "window/livesd_motion.h"
 #include "window/small_windows.h"
@@ -103,6 +105,8 @@ struct InputModeUpdate
 };
 std::optional<InputModeUpdate> pendingInputModeState;
 LiveSDCombo::Counter comboCounter;
+std::unique_ptr<Live2DOverlay> live2DOverlay;
+std::wstring live2DModelPath;
 
 double NowMs()
 {
@@ -124,6 +128,7 @@ struct Host
         int width = 0;
         int height = 0;
         float scale = 1.0f;
+        int extraTop = 0;
     };
 
     enum class PlacementFade
@@ -134,6 +139,7 @@ struct Host
     };
 
     HWND window = nullptr;
+    bool live2DMode = false;
     msimeui::DeviceResources resources;
     Microsoft::WRL::ComPtr<ID2D1Bitmap1> blendedPose;
     CandidateAnimationScheduler scheduler;
@@ -810,6 +816,7 @@ struct Host
 
     void Hide()
     {
+        HideLiveSDContextMenu();
         CancelPointer();
         clickStartMs = 0.0;
         clickUntilMs = 0.0;
@@ -908,6 +915,7 @@ struct Host
         blendedPose.Reset();
         hitRegionNeedsRefresh = true;
         config.reset();
+        live2DModelPath.clear();
         comboGlyphCount = 0;
         comboImages.fill({});
         comboLabelImage.clear();
@@ -918,6 +926,10 @@ struct Host
         config = package->liveSD;
         reservedStageWidthDip = (std::max)(config->stageWidthDip, package->maxWidthDip.value_or(0.0));
         const auto folder = root / std::filesystem::u8path(id);
+        const auto modelPath = folder / L"assets" / L"live2d-kasumi-private-2023" / L"model" / L"model.json";
+        std::error_code modelError;
+        if (std::filesystem::is_regular_file(modelPath, modelError))
+            live2DModelPath = modelPath.wstring();
         if (config->combo)
         {
             for (size_t i = 0; i < comboImages.size(); ++i)
@@ -1050,7 +1062,13 @@ struct Host
         else
             y = (std::clamp)(y, static_cast<int>(work.top),
                              (std::max)(static_cast<int>(work.top), static_cast<int>(work.bottom) - height));
-        return Placement{x, y, width, height, scale};
+        // Reserve transparent space above the compact stage while keeping the
+        // candidate and the standing foot at their original screen positions.
+        const int extraTop = !useDisplayBoundaryStage && !compactChinese && !manualOrigin
+                                 ? (std::min)(y - static_cast<int>(work.top),
+                                              static_cast<int>(std::ceil(motion.ExtraJumpHeadroomDip() * scale)))
+                                 : 0;
+        return Placement{x, y - extraTop, width, height + extraTop, scale, extraTop};
     }
 
     static bool SamePlacement(const Placement &left, const Placement &right)
@@ -1149,7 +1167,7 @@ struct Host
         motion.SetDisplayBoundaryMode(displayStage);
         motion.SetCandidateAnchorVisible(hasCandidate && !englishInputMode);
         motion.SetStageSizeDip(targetStageWidthDip, targetStageHeightDip);
-        double footYDip = config ? config->footYDip : 233.0;
+        double footYDip = (config ? config->footYDip : 233.0) + target.extraTop / target.scale;
         if (chineseAnchoredOnDisplay)
             if (const auto compact = CalculatePlacement(true))
                 footYDip += (compact->y - target.y) / (std::max)(target.scale, 0.001f);
@@ -1566,6 +1584,12 @@ struct Host
 
     bool Render()
     {
+        if (live2DMode)
+        {
+            if (live2DOverlay)
+                live2DOverlay->Render();
+            return live2DOverlay && live2DOverlay->IsOpen();
+        }
         if (!visible || !config || !window || placing)
             return false;
         if (!IsOwnerCurrent())
@@ -1629,11 +1653,7 @@ struct Host
         }
         D2D1_MATRIX_3X2_F original{};
         target->GetTransform(&original);
-        // Ordinary movement is foot anchored.  The Enter aerial preset makes
-        // two full planar turns, so rotate and squash around the sprite centre
-        // and translate its foot back to the same anchor at 0/360/720 degrees.
-        // Rotating around the foot would throw half the canvas below the stage
-        // at 180 degrees and look like a sudden crop.
+        // Mirror and squash around the same sprite centre used by the motion bounds.
         const float centreY = static_cast<float>(-config->heightDip * 0.5);
         const auto poseTransform =
             D2D1::Matrix3x2F::Translation(0.0f, -centreY) *
@@ -1777,6 +1797,17 @@ bool ShowActivityOnUiThread(const Activity &activity)
         return false;
     if (!host)
         host = std::make_unique<Host>();
+    if (host->live2DMode)
+    {
+        host->client = activity.client;
+        host->epoch = activity.epoch;
+        host->focused = true;
+        host->contextRootWindow = activity.contextRootWindow;
+        host->caret = activity.caret;
+        host->lastFocusCaret = activity.caret;
+        host->englishInputMode = activity.englishInputMode;
+        return true;
+    }
     const bool hasCaret = activity.caret.y != kInvalidCaretY;
     const bool changed = !host->focused || host->client != activity.client || host->epoch != activity.epoch;
     const bool isActionUpdate = activity.kind == 1 || activity.kind == 3 || activity.kind == 4;
@@ -1873,6 +1904,7 @@ bool ShowActivityOnUiThread(const Activity &activity)
     else if (activity.contextRootWindow)
         host->contextRootWindow = activity.contextRootWindow;
     host->focused = true;
+    const bool previousEnglishMode = host->englishInputMode;
     // A delayed activity packet from this epoch must not roll back a newer
     // authoritative StatusSnapshot. Activities seed mode only at focus entry.
     if (changed)
@@ -1892,7 +1924,7 @@ bool ShowActivityOnUiThread(const Activity &activity)
         host->keepCandidateAnchor = false;
         host->candidateStageLeftOffsetDip.reset();
         host->motion.SetCandidateAnchorVisible(false);
-        host->motion.Reset(NowMs());
+        host->motion.Reset(NowMs(), previousEnglishMode == host->englishInputMode);
     }
     if (candidateAnchor && candidateAnchor->client == activity.client && candidateAnchor->epoch == activity.epoch)
     {
@@ -1981,6 +2013,14 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
     case WM_SETCURSOR:
         SetCursor(LoadCursorW(nullptr, IDC_HAND));
         return TRUE;
+    case WM_RBUTTONUP: {
+        POINT point{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+        // A left drag temporarily expands the window region to the whole stage.
+        if (!host->pointerDown && host->visible && IsWindowVisible(hwnd) && host->hitRegion &&
+            PtInRegion(host->hitRegion, point.x, point.y) && host->IsOwnerCurrent() && ClientToScreen(hwnd, &point))
+            ShowLiveSDContextMenu(point);
+        return 0;
+    }
     case WM_LBUTTONDOWN:
         if (host->placement)
         {
@@ -2075,6 +2115,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         }
         return 0;
     case WM_DESTROY:
+        HideLiveSDContextMenu();
         host->CancelPointer();
         host->clickStartMs = 0;
         host->clickUntilMs = 0;
@@ -2167,6 +2208,7 @@ bool HandleInputModeStateMessage(LPARAM payload)
         host->englishInputMode == update->englishInputMode)
         return true;
     host->CancelPointer();
+    host->motion.ClearMovement();
     host->englishInputMode = update->englishInputMode;
     host->manualOrigin.reset();
     host->manualScreenXDip.reset();
@@ -2349,10 +2391,68 @@ FrameTimingTelemetry GetFrameTimingTelemetry()
     return result;
 }
 
+bool IsLive2DMode()
+{
+    return host && host->live2DMode;
+}
+
+bool IsLive2DAvailable()
+{
+    return !live2DModelPath.empty();
+}
+
+bool ToggleLive2D()
+{
+    if (!host)
+        return false;
+    HideLiveSDContextMenu();
+    if (host->live2DMode)
+    {
+        live2DOverlay.reset();
+        host->live2DMode = false;
+        host->Hide();
+        if (host->IsOwnerCurrent() && host->config)
+        {
+            host->visible = true;
+            host->Place();
+            if (host->Render())
+            {
+                EnsureSmallWindowsTopmost(L"livesd-live2d-return");
+                SyncTopmost();
+                ShowWindow(host->window, SW_SHOWNOACTIVATE);
+            }
+            else
+                host->Hide();
+        }
+        return true;
+    }
+    if (live2DModelPath.empty())
+        return false;
+    host->Hide();
+    live2DOverlay = std::make_unique<Live2DOverlay>();
+    if (!live2DOverlay->Open(live2DModelPath, [](POINT point) { ShowLiveSDContextMenu(point); }))
+    {
+        live2DOverlay.reset();
+        if (host->IsOwnerCurrent() && host->config)
+        {
+            host->visible = true;
+            host->Place();
+            if (host->Render())
+                ShowWindow(host->window, SW_SHOWNOACTIVATE);
+            else
+                host->Hide();
+        }
+        return false;
+    }
+    host->live2DMode = true;
+    return true;
+}
+
 void Shutdown()
 {
     const std::lock_guard lock(postMutex);
     acceptingActivity = false;
+    live2DOverlay.reset();
     candidateAnchor.reset();
     pendingInputModeState.reset();
     if (host)

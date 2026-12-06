@@ -1,12 +1,12 @@
 # 户山香澄 · 水杉输入法
 
-**[下载 Windows x64 一体离线安装包（约 135 MiB）](https://github.com/chafukuu/kasumi-metasequoia-skin/releases/download/kasumi-20261123/Kasumi-IME-20261123-Windows-x64-Offline.exe)**
+**[下载 Windows x64 一体离线安装包](https://github.com/chafukuu/kasumi-metasequoia-skin/releases/download/kasumi-20261206/Kasumi-IME-20261206-Windows-x64-Offline.exe)**
 
-2026-11-23 版集成水杉输入法、香澄 LiveSD、COMBO、数学符号词库和所需运行库。下载一个 EXE 即可安装。[安装步骤](docs/离线安装.md) · [数学符号词表](native-source/scripts/dictionary_build/math_symbols.tsv)
+2026-12-06 版集成水杉输入法、香澄 LiveSD、Live2D 双向切换、COMBO、数学符号词库和所需运行库。下载一个 EXE 即可安装。[安装步骤](docs/离线安装.md) · [数学符号词表](native-source/scripts/dictionary_build/math_symbols.tsv)
 
-## 历史版本 v0.5.7
+## 历史版本
 
-[旧版增量皮肤包](https://github.com/chafukuu/kasumi-metasequoia-skin/releases/tag/v0.5.7)。下列安装和验收记录对应 v0.5.7。
+[2026-11-23 一体离线包](https://github.com/chafukuu/kasumi-metasequoia-skin/releases/tag/kasumi-20261123) · [旧版增量皮肤包 v0.5.7](https://github.com/chafukuu/kasumi-metasequoia-skin/releases/tag/v0.5.7)。下列旧版安装和验收记录仍保留供参考。
 
 ## 当前效果
 
@@ -23,30 +23,31 @@
 - 候选框可见时小人左侧活动边界额外开放 8 DIP；候选变长时固定本轮舞台水平锚点，避免左边界向右漂移。
 - 候选框连续变化时保留舞台跟随速度并平滑追踪，避免每次布局更新重启动画造成卡顿。
 - LiveSD 小人跟随中英文键入，支持待机、演奏与转身动作、拖动、点击反应和透明区域穿透；候选框伸缩不带动小人右移。不同键入速度下移动速度均提高约 35–38%。
+- 右键点击 LiveSD 小人或头顶 COMBO 可打开上下文菜单；按 Esc 或点击菜单外关闭，编辑框保留输入焦点。
+- 右键选择「变为 Live2D」后，香澄以 450 DIP 高度、脚底对齐固定在切换时所在屏幕工作区的右下角，眼睛跟随鼠标，并带九种自动待机动作；右键选择「切换回 LiveSD」即可返回。
+- 人物前景、选词框背景和 48 帧吉他动画已完成噪声、白边与针孔修复；乐队 LiveSD 帧中的 6 处白描边针孔也已修补。
 - 前景五人挂件置于候选文字下方，不参与候选布局。
 
-LiveSD 使用可选的 x86/x64 TSF 更新；安装器会把已加载 DLL 的替换安排在下一次 Windows 重启。重启后才启用 LiveSD 输入事件。星星的大小、轨迹、时间和 PNG 路径可通过[皮肤参数](docs/星星参数与图片接口.md)调整。
+LiveSD 通过随包附带的 x86/x64 TSF 获取按键事件；升级后如果已打开的应用仍使用旧 TSF，请重新打开应用或按提示重启 Windows。星星的大小、轨迹、时间和 PNG 路径可通过[皮肤参数](docs/星星参数与图片接口.md)调整。
 
 ## 快速安装
 
-1. 安装并确认可以使用 [官方水杉输入法 v0.11.1](https://github.com/metasequoiaime/msime-windows/releases/tag/v0.11.1)。
-2. 从本项目 Releases 下载 `kasumi-metasequoia-skin-v0.5.7-windows-x64.zip`，完整解压。
-3. 双击 `Install.cmd`，按 Windows 提示授予管理员权限。
-4. 等待 Server 运行检查完成；若报告 TSF 已排队更新，请重启 Windows 后再到记事本测试 LiveSD。
+1. 从本项目 Releases 下载 `Kasumi-IME-20261206-Windows-x64-Offline.exe`。
+2. 双击下载的 EXE，按 Windows 提示授予管理员权限。
+3. 按向导完成安装，在 Windows 输入法列表中切换到水杉输入法。
+4. 在记事本测试拼音、COMBO 和数学符号；右键香澄小人可切换 LiveSD / Live2D。
 
-本包包含匹配的自定义 Server 和皮肤。**仅复制皮肤目录不足以获得本版效果。** GitHub 的 “Source code” 压缩包用于开发；普通使用请下载上面的 Windows 安装包。
+本包内置输入法主程序、32/64 位 TSF、Watchdog、设置与面板、完整出厂词库、数学符号、两档神经整句模型、LiveSD、Live2D 模型和 Microsoft Visual C++ x64 运行库。基础输入和这些本地功能均可断网安装使用；云候选和在线 AI 服务仍需联网。
 
-安装前会备份 Server、两种架构的 TSF、皮肤和配置；只合并本皮肤需要的设置，不替换词库或用户输入历史。安装失败会尝试自动恢复，手动回退见[使用说明](docs/下载与使用.md#回退)。
+安装器会按水杉的升级规则保留已有用户配置。升级后已打开的应用可能需要重新打开才能加载新 TSF；若系统提示需要重启，请保存工作后重启。
 
 ## 适用范围与验证
 
 适配 Windows x64 与水杉输入法 0.11.1/0.11.2；安装器只接受清单明确列出的 Server 哈希，未知本体会拒绝覆盖。
 
-v0.5.7 的 LiveSD 动作检查 21 组、13,846 个样本，原生窗口与 Direct2D 检查 89 项；候选增长锚点、左侧边界及不同键入速度移动覆盖在自动检查中。前一版 Server 的 30 秒运行健康记录仍保留。新发布二进制与 TSF 的便携安装、Windows 重启后实机显示、物理拖动和跨 DPI 显示器尚未完整验收；[v0.5.7 验证记录](docs/验证记录_v0.5.7.md)不宣称稳定 60 FPS。
+2026-12-06 包沿用本机已验证的 Server、TSF 与皮肤文件。最新 Server 的 SHA-256 为 `00B2EE22B552C00C5606AFC31BC53AA714A2EA0CF88F671A342A9EF5796E5F1D`，签名有效并启用 UIAccess。Live2D 已通过 100/125/150/200% DPI 边界、脚底对齐、鼠标视线、九种待机动作和右键菜单检查，模型浸泡测试 0 失败；安装后 30 秒健康检查通过。人物、选词框、吉他及乐队帧修复均通过像素或 SHA-256 核验。11 月 27 日原生回归为 578 项中 12 项失败，与当时基线按名称和次数一致，不宣称全套通过。
 
-便携安装器没有在另一台全新电脑进行完整安装、回退演练。已安装版本的健康记录和便携安装器测试分别记录，详见[验证记录](docs/验证记录.md)。
-
-Server 与 TSF 二进制使用本机测试证书签名；该证书不保证其他电脑信任，需在目标电脑确认 Windows 的签名与 UIAccess 行为。管理员程序中的输入界面尚未验收。若提示缺少 VC++ 运行库，请使用[微软官方 v14 x64 可再发行组件](https://learn.microsoft.com/zh-cn/cpp/windows/latest-supported-vc-redist)。
+本安装包尚未在另一台全新 Windows 电脑完成安装、重启、卸载和回退演练。Server 与 TSF 二进制使用本机测试证书签名；该证书不保证其他电脑信任，需在目标电脑确认 Windows 的签名与 UIAccess 行为。安装器本身未经公共代码签名，Windows 可能显示“未知发布者”。管理员程序中的输入界面、物理多屏和长时间运行尚未完整验收。
 
 ## 目录
 
@@ -55,7 +56,7 @@ Server 与 TSF 二进制使用本机测试证书签名；该证书不保证其�
 | `skin/kasumi-adaptive` | 最终皮肤、原图、分层素材与遮罩 |
 | `packaging` | 可移植安装、回退脚本与发布清单 |
 | `native-source` | 修改后的完整水杉源码，包含固定版本的 vendor 源码 |
-| `patches` | 相对上游 v0.11.1 的完整修改补丁 |
+| `patches` | v0.5.3–v0.5.7 的历史补丁；当前完整源码以 `native-source` 为准 |
 | `native`、`tools` | 素材导出工具及其源码；日常输入不需要运行 |
 | `docs` | 下载、构建、验证与来源说明 |
 

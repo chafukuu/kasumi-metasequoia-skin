@@ -22,6 +22,8 @@ LRESULT CALLBACK WndProcCandWindow(HWND hwnd, UINT message, WPARAM wParam, LPARA
 LRESULT CALLBACK WndProcMenuWindow(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
 // Last language-bar icon rectangle, retained for menu remeasurement and DPI changes
 RECT GetTrayMenuAnchorRect();
+void ShowLiveSDContextMenu(POINT screenPoint);
+void HideLiveSDContextMenu();
 LRESULT CALLBACK WndProcFtbWindow(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
 LRESULT CALLBACK WndProcCaretStateWindow(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
 void SetCandidateHostCloaked(bool cloaked);

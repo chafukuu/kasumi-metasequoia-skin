@@ -66,7 +66,7 @@ AlwaysShowDirOnReadyPage=yes
 DisableProgramGroupPage=yes
 OutputDir=Output
 #ifdef KasumiOffline
-OutputBaseFilename=Kasumi-IME-20261123-Windows-x64-Offline
+OutputBaseFilename=Kasumi-IME-20261206-Windows-x64-Offline
 #else
 OutputBaseFilename=MetasequoiaIME_Setup_v{#MyAppVersion}{#MyOutputSuffix}
 #endif

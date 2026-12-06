@@ -1,6 +1,7 @@
 build/
 Testing/
 log.*
+!third_party/live2d_v2/Common/Log.cpp
 # /.clangd
 # /CMakeLists.txt
 # /CMakePresets.json

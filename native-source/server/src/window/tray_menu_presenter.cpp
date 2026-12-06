@@ -9,7 +9,9 @@
 #include "voice-input/voice_input_service.h"
 #include "window/small_windows.h"
 #include "window/ime_windows.h"
+#include "window/livesd_host.h"
 #include "window/tray_menu_placement.h"
+#include "window/window_hook.h"
 
 #include "msimeui/Controls.h"
 #include "msimeui/DeviceResources.h"
@@ -207,6 +209,48 @@ void TrayMenuPresenter::RebuildScene()
     impl_->schemeSubmenuOpen = false;
     impl_->hostExpanded = false;
 
+    if (liveSDAnchor_)
+    {
+        impl_->floatingToggle.reset();
+        impl_->schemeItem.reset();
+        impl_->schemeSubmenu.reset();
+        const bool live2D = LiveSDHost::IsLive2DMode();
+        auto item = std::make_shared<msimeui::MenuFlyoutItem>(live2D ? L"切换回 LiveSD" : L"变为 Live2D", false);
+        item->SetLeadingSvg(kSvgBlank);
+        item->SetColors(impl_->text, impl_->hover);
+        item->SetOnClick([this]() {
+            Hide();
+            LiveSDHost::ToggleLive2D();
+        });
+        impl_->items->AddChild(item);
+        impl_->rows.push_back(item);
+    }
+    else
+    {
+        AddLangBarItems();
+    }
+
+    msimeui::Brush brush;
+    brush.fill = impl_->fill;
+    brush.stroke = impl_->border;
+    brush.strokeWidth = 1.0f;
+    brush.radiusX = 10.0f;
+    brush.radiusY = 10.0f;
+    impl_->card = std::make_shared<msimeui::Card>(brush, 0.0f);
+    impl_->card->AddChild(impl_->items);
+    impl_->frame = std::make_shared<msimeui::Container>();
+    if (!liveSDAnchor_)
+        impl_->frame->SetPadding({kShadowPadLeft, kShadowPadTop, kShadowPadRight, kShadowPadBottom});
+    impl_->frame->SetChild(impl_->card);
+    impl_->root = std::make_shared<msimeui::StackPanel>(0.0f);
+    impl_->root->AddChild(impl_->frame);
+    auto scene = std::make_unique<msimeui::Scene>();
+    scene->SetRoot(impl_->root);
+    impl_->window->SetScene(std::move(scene));
+}
+
+void TrayMenuPresenter::AddLangBarItems()
+{
     auto addItem = [this](const std::wstring &label, const char *svg, bool toggle) {
         auto item = std::make_shared<msimeui::MenuFlyoutItem>(label, false);
         item->SetLeadingSvg(svg);
@@ -289,23 +333,6 @@ void TrayMenuPresenter::RebuildScene()
     });
     addItem(L"设置", kSvgSettings, false)->SetOnClick(launch(OpenSettingsApplication));
     addItem(L"关于", kSvgAbout, false)->SetOnClick(launch(OpenSettingsAboutApplication));
-
-    msimeui::Brush brush;
-    brush.fill = impl_->fill;
-    brush.stroke = impl_->border;
-    brush.strokeWidth = 1.0f;
-    brush.radiusX = 10.0f;
-    brush.radiusY = 10.0f;
-    impl_->card = std::make_shared<msimeui::Card>(brush, 0.0f);
-    impl_->card->AddChild(impl_->items);
-    impl_->frame = std::make_shared<msimeui::Container>();
-    impl_->frame->SetPadding({kShadowPadLeft, kShadowPadTop, kShadowPadRight, kShadowPadBottom});
-    impl_->frame->SetChild(impl_->card);
-    impl_->root = std::make_shared<msimeui::StackPanel>(0.0f);
-    impl_->root->AddChild(impl_->frame);
-    auto scene = std::make_unique<msimeui::Scene>();
-    scene->SetRoot(impl_->root);
-    impl_->window->SetScene(std::move(scene));
 }
 
 void TrayMenuPresenter::ApplyTheme()
@@ -355,7 +382,8 @@ void TrayMenuPresenter::SyncFloatingToolbarToggle()
 void TrayMenuPresenter::PlaceAndShow(float widthDip, float heightDip)
 {
     const RECT icon = GetTrayMenuAnchorRect();
-    const POINT anchor{icon.left + (icon.right - icon.left) / 2, icon.top + (icon.bottom - icon.top) / 2};
+    const POINT anchor = liveSDAnchor_.value_or(
+        POINT{icon.left + (icon.right - icon.left) / 2, icon.top + (icon.bottom - icon.top) / 2});
     const HalfScreenDipLimits limits = QueryHalfScreenDipLimitsForPoint(anchor);
     const FLOAT scale = limits.scale;
     widthDip = static_cast<float>(ClampWidthDipToHalfScreen(widthDip, limits));
@@ -375,7 +403,21 @@ void TrayMenuPresenter::PlaceAndShow(float widthDip, float heightDip)
     const RECT content{cardLeftPx, static_cast<LONG>(std::lround(kShadowPadTop * scale)),
                        widthPx - static_cast<LONG>(std::lround(kShadowPadRight * scale)),
                        heightPx - static_cast<LONG>(std::lround(kShadowPadBottom * scale))};
-    const POINT position = FanyImeUi::TrayMenuPosition(icon, content, limits.monitor);
+    POINT position{};
+    if (liveSDAnchor_)
+    {
+        const SIZE size{widthPx, heightPx};
+        RECT popup{};
+        if (CalculatePopupWindowPosition(&anchor, &size, TPM_WORKAREA | TPM_LEFTALIGN | TPM_TOPALIGN, nullptr, &popup))
+            position = {popup.left, popup.top};
+        else
+            position = {(std::clamp)(static_cast<int>(anchor.x), limits.monitor.left, limits.monitor.right - widthPx),
+                        (std::clamp)(static_cast<int>(anchor.y), limits.monitor.top, limits.monitor.bottom - heightPx)};
+    }
+    else
+    {
+        position = FanyImeUi::TrayMenuPosition(icon, content, limits.monitor);
+    }
     ::MENU_CONTENT_WIDTH_DIP = widthDip;
     ::MENU_CONTENT_HEIGHT_DIP = heightDip;
     ::MENU_WINDOW_WIDTH = widthPx;
@@ -390,18 +432,31 @@ void TrayMenuPresenter::PlaceAndShow(float widthDip, float heightDip)
     FTB_DIAG_LOGF(L"menu d2d show pos=({},{}) size={}x{}", position.x, position.y, widthPx, heightPx);
 }
 
-void TrayMenuPresenter::ShowFromLangBar()
+void TrayMenuPresenter::Show(std::optional<POINT> liveSDAnchor)
+{
+    liveSDAnchor_ = liveSDAnchor;
+    Refresh();
+}
+
+bool TrayMenuPresenter::IsLiveSDMenuOpen() const
+{
+    return openToUser_ && liveSDAnchor_.has_value();
+}
+
+void TrayMenuPresenter::Refresh()
 {
     if (!bound_ || !hwnd_ || !impl_ || !impl_->root)
     {
         return;
     }
+    // Moving an open menu to another monitor can deliver WM_DPICHANGED inside SetWindowPos.
+    openToUser_ = false;
     ApplyTheme();
     impl_->root->InvalidateMeasure();
     const msimeui::SizeF measured = impl_->root->MeasureInLayout({320.0f, 640.0f});
     impl_->root->InvalidateArrange();
     impl_->root->ArrangeInLayout({0.0f, 0.0f, measured.width, measured.height});
-    PlaceAndShow((std::max)(measured.width, 1.0f), (std::max)(measured.height, 80.0f));
+    PlaceAndShow((std::max)(measured.width, 1.0f), (std::max)(measured.height, liveSDAnchor_ ? 1.0f : 80.0f));
 }
 
 void TrayMenuPresenter::OpenSchemeSubmenu()
@@ -510,6 +565,12 @@ void TrayMenuPresenter::RestoreHostAfterSubmenu()
 void TrayMenuPresenter::Hide()
 {
     openToUser_ = false;
+    liveSDAnchor_.reset();
+    if (g_mouseHook)
+    {
+        UnhookWindowsHookEx(g_mouseHook);
+        g_mouseHook = nullptr;
+    }
     if (!hwnd_)
     {
         return;

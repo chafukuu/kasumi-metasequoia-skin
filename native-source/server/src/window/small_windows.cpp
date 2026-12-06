@@ -387,7 +387,7 @@ void SyncMenuFloatingToolbarToggle()
     }
     if (TrayMenuPresenter::Instance().IsOpenToUser())
     {
-        TrayMenuPresenter::Instance().ShowFromLangBar();
+        TrayMenuPresenter::Instance().Refresh();
     }
     else
     {

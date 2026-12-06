@@ -308,6 +308,8 @@ set(SRC_FILES
     "./src/utils/window_utils.h"
     "./src/window/candidate_presenter.cpp"
     "./src/window/livesd_host.cpp"
+    "./src/window/live2d_overlay.cpp"
+    "./src/window/live2d_overlay.h"
     "./src/window/candidate_presenter.h"
     "./src/window/candidate_skin_layers.cpp"
     "./src/window/candidate_skin_layers.h"
@@ -358,6 +360,49 @@ set(SRC_FILES
 add_executable(${MY_EXECUTABLE_NAME} WIN32
     ${SRC_FILES}
 )
+
+set(LIVE2D_V2_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/third_party/live2d_v2")
+add_library(KasumiLive2DV2 STATIC
+    "${LIVE2D_V2_ROOT}/D3DRenderer.cpp"
+    "${LIVE2D_V2_ROOT}/Model.cpp"
+    "${LIVE2D_V2_ROOT}/Core/AffineEnt.cpp"
+    "${LIVE2D_V2_ROOT}/Core/BinaryReader.cpp"
+    "${LIVE2D_V2_ROOT}/Core/Deformer.cpp"
+    "${LIVE2D_V2_ROOT}/Core/Drawable.cpp"
+    "${LIVE2D_V2_ROOT}/Core/Id.cpp"
+    "${LIVE2D_V2_ROOT}/Core/ObjectFactory.cpp"
+    "${LIVE2D_V2_ROOT}/Core/Parameter.cpp"
+    "${LIVE2D_V2_ROOT}/Core/Part.cpp"
+    "${LIVE2D_V2_ROOT}/Core/PivotManager.cpp"
+    "${LIVE2D_V2_ROOT}/Core/Moc.cpp"
+    "${LIVE2D_V2_ROOT}/Core/RotationDeformer.cpp"
+    "${LIVE2D_V2_ROOT}/Core/UtInterpolate.cpp"
+    "${LIVE2D_V2_ROOT}/Core/WarpDeformer.cpp"
+    "${LIVE2D_V2_ROOT}/Framework/BaseModel.cpp"
+    "${LIVE2D_V2_ROOT}/Framework/EyeBlink.cpp"
+    "${LIVE2D_V2_ROOT}/Framework/ExpressionMotion.cpp"
+    "${LIVE2D_V2_ROOT}/Framework/Motion.cpp"
+    "${LIVE2D_V2_ROOT}/Framework/MotionManager.cpp"
+    "${LIVE2D_V2_ROOT}/Framework/Physics.cpp"
+    "${LIVE2D_V2_ROOT}/Framework/PhysicsHair.cpp"
+    "${LIVE2D_V2_ROOT}/Framework/Pose.cpp"
+    "${LIVE2D_V2_ROOT}/Framework/TargetPoint.cpp"
+    "${LIVE2D_V2_ROOT}/Common/FileUtils.cpp"
+    "${LIVE2D_V2_ROOT}/Common/Log.cpp"
+    "${LIVE2D_V2_ROOT}/Common/MatrixManager.cpp"
+)
+target_include_directories(KasumiLive2DV2 PUBLIC
+    "${LIVE2D_V2_ROOT}"
+    "${LIVE2D_V2_ROOT}/include"
+    "${LIVE2D_V2_ROOT}/include/V2"
+    "${LIVE2D_V2_ROOT}/include/V2/Core"
+    "${LIVE2D_V2_ROOT}/include/V2/Framework"
+    "${LIVE2D_V2_ROOT}/include/V2/Renderer"
+    "${LIVE2D_V2_ROOT}/Common"
+)
+target_compile_definitions(KasumiLive2DV2 PRIVATE CSM_TARGET_WIN_D3D=1 NOMINMAX=1)
+target_compile_features(KasumiLive2DV2 PRIVATE cxx_std_17)
+target_link_libraries(KasumiLive2DV2 PUBLIC d3d11 d3dcompiler windowscodecs ole32)
 
 # Tomlplusplus and other header-only libraries
 target_include_directories(${PROJECT_NAME}
@@ -426,7 +471,7 @@ add_executable(${EMOJI_EXECUTABLE_NAME} WIN32
 )
 add_dependencies(${MY_EXECUTABLE_NAME} ${WATCHDOG_EXECUTABLE_NAME})
 target_compile_definitions(${PROJECT_NAME} PRIVATE NOMINMAX=1)
-target_link_libraries(${PROJECT_NAME} PRIVATE msimeui d3d11 dxgi dcomp)
+target_link_libraries(${PROJECT_NAME} PRIVATE msimeui d3d11 dxgi dcomp KasumiLive2DV2)
 target_link_libraries(${EMOJI_EXECUTABLE_NAME} PRIVATE msimeui unofficial::sqlite3::sqlite3 shell32 advapi32 ole32)
 target_compile_definitions(${EMOJI_EXECUTABLE_NAME} PRIVATE
     NOMINMAX=1

@@ -15,11 +15,34 @@ using namespace ime_windows_detail;
 namespace
 {
 RECT g_trayMenuAnchor{};
+
+void ShowMenu(std::optional<POINT> liveSDAnchor)
+{
+    auto &menu = TrayMenuPresenter::Instance();
+    if (!menu.IsBound())
+        return;
+    menu.Show(liveSDAnchor);
+    SetHostWindowCloaked(::global_hwnd_menu, false);
+    if (!g_mouseHook)
+        g_mouseHook = SetWindowsHookEx(WH_MOUSE_LL, LowLevelMouseProc, nullptr, 0);
+}
 } // namespace
 
 RECT GetTrayMenuAnchorRect()
 {
     return g_trayMenuAnchor;
+}
+
+void ShowLiveSDContextMenu(POINT screenPoint)
+{
+    ShowMenu(screenPoint);
+}
+
+void HideLiveSDContextMenu()
+{
+    auto &menu = TrayMenuPresenter::Instance();
+    if (menu.IsLiveSDMenuOpen())
+        menu.Hide();
 }
 
 LRESULT CALLBACK WndProcMenuWindow(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
@@ -53,22 +76,14 @@ LRESULT CALLBACK WndProcMenuWindow(HWND hwnd, UINT message, WPARAM wParam, LPARA
         {
             g_trayMenuAnchor = *icon;
         }
-        if (TrayMenuPresenter::Instance().IsBound())
-        {
-            TrayMenuPresenter::Instance().ShowFromLangBar();
-            SetHostWindowCloaked(::global_hwnd_menu, false);
-            if (!g_mouseHook)
-            {
-                g_mouseHook = SetWindowsHookEx(WH_MOUSE_LL, LowLevelMouseProc, nullptr, 0);
-            }
-        }
+        ShowMenu(std::nullopt);
         break;
     }
 
     case WM_DPICHANGED: {
         if (TrayMenuPresenter::Instance().IsBound() && TrayMenuPresenter::Instance().IsOpenToUser())
         {
-            TrayMenuPresenter::Instance().ShowFromLangBar();
+            TrayMenuPresenter::Instance().Refresh();
         }
         return 0;
     }

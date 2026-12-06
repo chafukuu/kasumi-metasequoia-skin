@@ -1,6 +1,7 @@
 #pragma once
 
 #include <memory>
+#include <optional>
 #include <windows.h>
 
 class TrayMenuPresenter
@@ -11,7 +12,9 @@ class TrayMenuPresenter
     bool Bind(HWND hwnd);
     bool IsBound() const;
     bool IsOpenToUser() const;
-    void ShowFromLangBar();
+    void Show(std::optional<POINT> liveSDAnchor);
+    bool IsLiveSDMenuOpen() const;
+    void Refresh();
     void Hide();
     void Present();
     void SyncFloatingToolbarToggle();
@@ -25,6 +28,7 @@ class TrayMenuPresenter
     TrayMenuPresenter &operator=(const TrayMenuPresenter &) = delete;
 
     void RebuildScene();
+    void AddLangBarItems();
     void PlaceAndShow(float widthDip, float heightDip);
     void OpenSchemeSubmenu();
     void CloseSchemeSubmenu();
@@ -36,4 +40,5 @@ class TrayMenuPresenter
     HWND hwnd_ = nullptr;
     bool bound_ = false;
     bool openToUser_ = false;
+    std::optional<POINT> liveSDAnchor_;
 };

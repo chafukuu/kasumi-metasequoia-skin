@@ -314,6 +314,13 @@ else {
         Remove-Item -Force
 }
 
+$live2dNoticeRoot = Join-Path $RepoRoot (Join-Path $ServerDirectory 'third_party/live2d_v2')
+foreach ($noticeName in @('LICENSE', 'NOTICE')) {
+    $noticeSource = Join-Path $live2dNoticeRoot $noticeName
+    Assert-PathExists -LiteralPath $noticeSource -Description "Live2D $noticeName"
+    Copy-Item -LiteralPath $noticeSource -Destination (Join-Path $targetServer "Live2D-v2-$noticeName.txt") -Force
+}
+
 Reset-Directory -LiteralPath $targetTsf
 $targetTsf32 = Join-Path $targetTsf '32'
 $targetTsf64 = Join-Path $targetTsf '64'

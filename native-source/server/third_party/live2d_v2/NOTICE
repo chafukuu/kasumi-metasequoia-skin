@@ -1,0 +1,10 @@
+Live2D Cubism 2 model parsing and motion framework
+Source: https://github.com/EasyLive2D/live2d-py
+Revision: f9a9b778e331b2170e04e45e82a912f4a0bb5dd4
+License: MIT (see LICENSE)
+
+Modifications in this project:
+- Added a Direct3D 11 renderer for the existing V2 Moc/drawable data.
+- Added a D3D renderer creation path and texture path accessors.
+- Removed unused OpenGL/Vulkan/stb dependencies from the vendored subset.
+- Disabled Live2D stdout logging in the input method process.
