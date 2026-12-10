@@ -233,6 +233,7 @@ line_gap_dip = 1.05
     REQUIRE(error.empty());
     REQUIRE(package.has_value());
     REQUIRE(package->itemSeparators.has_value());
+    REQUIRE(!package->itemSeparators->slanted);
     REQUIRE_EQ(package->itemSeparators->color, "#ffad00");
     REQUIRE_EQ(package->itemSeparators->topDip, 6.75);
     REQUIRE_EQ(package->itemSeparators->bottomDip, 38.25);
@@ -249,6 +250,31 @@ line_gap_dip = 4096
 )toml");
     REQUIRE(CandidateSkinCatalog::Load(skinsRoot, "demo").has_value());
     RemoveTestDirectory(uniqueRoot, directoryName);
+}
+
+TEST_CASE(candidate_skin_catalog_loads_slanted_item_separators)
+{
+    namespace fs = std::filesystem;
+    const auto directoryName = L"msime-skin-slanted-separators-test-" + std::to_wstring(GetCurrentProcessId());
+    const auto root = fs::temp_directory_path() / directoryName;
+    const auto skinsRoot = root / L"skins";
+    const std::string style = R"([candidate_window.item_separators]
+style = "slanted"
+color = "#DB943A"
+top_dip = 13.8
+bottom_dip = 30.8
+line_width_dip = 1.02
+line_gap_dip = 2.20
+)";
+    WriteSkin(skinsRoot, style);
+    REQUIRE(!CandidateSkinCatalog::Load(skinsRoot, "demo").has_value());
+    WriteSkin(skinsRoot, style + "secondary_color = \"#F4BA65\"\n");
+    const auto package = CandidateSkinCatalog::Load(skinsRoot, "demo");
+    REQUIRE(package.has_value());
+    REQUIRE(package->itemSeparators.has_value());
+    REQUIRE(package->itemSeparators->slanted);
+    REQUIRE_EQ(package->itemSeparators->secondaryColor, "#F4BA65");
+    RemoveTestDirectory(root, directoryName);
 }
 
 TEST_CASE(candidate_skin_catalog_rejects_invalid_item_separator_styles)
@@ -366,6 +392,25 @@ TEST_CASE(candidate_item_separators_only_draw_first_row_internal_boundaries)
     REQUIRE(CandidateItemSeparatorLinesFromBounds(card, {}, 6.75f, 38.25f, 0.4875f, 1.05f).empty());
 }
 
+TEST_CASE(candidate_slanted_item_separators_follow_nonuniform_item_boundaries)
+{
+    const CandidateItemRectDip card{100.0f, 200.0f, 500.0f, 35.0f};
+    const std::vector<CandidateItemRectDip> items{
+        {150.0f, 210.0f, 80.0f, 20.0f}, {240.0f, 210.0f, 190.0f, 20.0f}, {440.0f, 210.0f, 40.0f, 20.0f}};
+    const auto shape = CandidateSlantedSeparatorsFromBounds(card, items, 13.8f, 30.8f, 1.02f, 2.2f);
+    REQUIRE_EQ(shape.primary.size(), size_t{2});
+    REQUIRE_EQ(shape.secondary.size(), shape.primary.size());
+    REQUIRE(std::abs(shape.primary[0].front().x - 135.05f) < 0.0001f);
+    REQUIRE(std::abs(shape.primary[1].front().x - 335.05f) < 0.0001f);
+    REQUIRE(std::abs(shape.primary[0][3].x - 137.7f) < 0.0001f);
+    REQUIRE(shape.primary[0].front().y < shape.secondary[0].front().y);
+    REQUIRE(shape.primary[0][3].y > shape.secondary[0][3].y);
+    const std::vector<CandidateItemRectDip> rightEdge{{540.0f, 210.0f, 58.5f, 20.0f}, {598.5f, 210.0f, 1.5f, 20.0f}};
+    const auto clipped = CandidateSlantedSeparatorsFromBounds(card, rightEdge, 13.8f, 30.8f, 1.02f, 2.2f);
+    REQUIRE(clipped.primary.empty());
+    REQUIRE(clipped.secondary.empty());
+}
+
 TEST_CASE(candidate_item_separators_reject_invalid_geometry_and_bound_strokes_to_card)
 {
     const CandidateItemRectDip card{100.0f, 200.0f, 500.0f, 30.0f};
@@ -394,6 +439,43 @@ TEST_CASE(candidate_item_separators_reject_invalid_geometry_and_bound_strokes_to
     REQUIRE(CandidateItemSeparatorLinesFromBounds(card, outside, 6.75f, 38.25f, 0.4875f, 1.05f).empty());
     const std::vector<CandidateItemRectDip> nearEdge{{100.0f, 210.0f, 0.1f, 20.0f}, {100.1f, 210.0f, 20.0f, 20.0f}};
     REQUIRE(CandidateItemSeparatorLinesFromBounds(card, nearEdge, 6.75f, 38.25f, 0.4875f, 1.05f).empty());
+}
+
+TEST_CASE(candidate_skin_catalog_loads_selection_marker_with_a_local_image)
+{
+    namespace fs = std::filesystem;
+    const auto name = L"msime-selection-marker-test-" + std::to_wstring(GetCurrentProcessId());
+    const fs::path root = fs::temp_directory_path() / name;
+    const auto skins = root / L"skins";
+    constexpr auto marker = R"([candidate_window.selection_marker]
+image = "assets/foreground.PNG"
+width_dip = 13.5
+gap_dip = 1
+)";
+    WriteSkin(skins, marker);
+    REQUIRE(!CandidateSkinCatalog::Load(skins, "demo").has_value());
+    WriteBandArtworkFixtures(skins);
+    const auto loaded = CandidateSkinCatalog::Load(skins, "demo");
+    REQUIRE(loaded.has_value());
+    REQUIRE(loaded->selectionMarker.has_value());
+    REQUIRE_EQ(loaded->selectionMarker->image, "assets/foreground.PNG");
+    REQUIRE_EQ(loaded->selectionMarker->widthDip, 13.5);
+    REQUIRE_EQ(loaded->selectionMarker->gapDip, 1.0);
+    RemoveTestDirectory(root, name);
+}
+
+TEST_CASE(candidate_selection_marker_centers_over_the_arranged_candidate)
+{
+    const auto first = CandidateSelectionMarkerBounds({110, 40, 54, 25}, 16, 1, 256, 288);
+    const auto second = CandidateSelectionMarkerBounds({164, 40, 70, 25}, 16, 1, 256, 288);
+    REQUIRE(first.has_value());
+    REQUIRE(second.has_value());
+    REQUIRE_EQ(first->x, 129.0f);
+    REQUIRE_EQ(second->x, 191.0f);
+    REQUIRE_EQ(first->height, 18.0f);
+    REQUIRE_EQ(first->y + first->height, 39.0f);
+    REQUIRE(!CandidateSelectionMarkerBounds({110, 40, 0, 25}, 16, 1, 256, 288).has_value());
+    REQUIRE(!CandidateSelectionMarkerBounds({110, 40, 54, 25}, 16, 1, 0, 288).has_value());
 }
 
 TEST_CASE(candidate_skin_catalog_loads_optional_band_artwork)

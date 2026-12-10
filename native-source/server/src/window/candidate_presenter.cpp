@@ -51,6 +51,7 @@
 #include <optional>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace
@@ -147,8 +148,23 @@ bool SystemTransparencyEnabled()
 
 struct CandidatePresenter::Impl
 {
+    ~Impl()
+    {
+        if (visualHost)
+        {
+            resources.DiscardTarget();
+            DestroyWindow(visualHost);
+        }
+    }
+
     msimeui::DeviceResources resources;
     std::unique_ptr<msimeui::Window> window;
+    HWND visualHost = nullptr;
+    std::optional<bool> candidateCloaked;
+    std::optional<bool> visualCloaked;
+    bool parked = false;
+    bool settingInputRegion = false;
+    std::optional<std::vector<RECT>> inputRegionRects;
     // 整棵候选框场景与套皮肤的逻辑（与设置页的皮肤预览共用）。下面几个是它里面的控件，候选窗要直接摆弄；
     // 场景结构（排列方式、翻页箭头、卷轴展开）变了它们就换成新建的那一批（见 RebuildScene）。
     CandidateSkinScene scene;
@@ -229,10 +245,10 @@ bool CandidatePresenter::Bind(HWND hwnd)
     impl_->window = std::make_unique<msimeui::Window>(L"metasequoiaime_windows", L"cand", 1, 1);
     impl_->window->AdoptExistingHwnd(hwnd);
     impl_->window->SetStealFocusOnClick(false);
-    bound_ = impl_->resources.EnsureForComposition(hwnd);
     impl_->animationScheduler.Bind(hwnd, kCandidateAnimationFrameMessage);
     // 先按当前皮肤搭好场景，第一次显示之前窗口就有内容可画。
     ApplySkin();
+    bound_ = impl_->resources.EnsureForComposition(RenderHost());
     CAND_DIAG_LOGF(L"candidate-d2d bind hwnd={:#x} composition={}", reinterpret_cast<uintptr_t>(hwnd), bound_ ? 1 : 0);
     return bound_;
 }
@@ -341,6 +357,7 @@ void CandidatePresenter::ApplySkin()
         impl_->resources.SetBackdropMaterial(result.backdropMaterial);
     }
     impl_->resources.SetBackdropComposition(backdropActive_);
+    SetBandClickThrough(result.hasBandArtwork && !backdropActive_);
     impl_->menuFill = tokens.menuFill;
     impl_->menuBorder = tokens.menuBorder;
     impl_->menuText = tokens.menuText;
@@ -360,6 +377,156 @@ void CandidatePresenter::ApplySkin()
     theme.primary = tokens.accent;
     theme.windowBackground = D2D1::ColorF(0, 0.0f);
     msimeui::ThemeManager::SetCurrent(theme);
+}
+
+void CandidatePresenter::SetBandClickThrough(bool enabled)
+{
+    if (enabled == (impl_->visualHost != nullptr))
+        return;
+
+    if (!enabled)
+    {
+        impl_->resources.DiscardTarget();
+        DestroyWindow(impl_->visualHost);
+        impl_->visualHost = nullptr;
+        impl_->visualCloaked.reset();
+        impl_->inputRegionRects.reset();
+        SetWindowRgn(hwnd_, nullptr, FALSE);
+        return;
+    }
+
+    // An HWND region clips both drawing and input. Put the composition on an
+    // owned, mouse-transparent popup so the input HWND can keep a tight region.
+    constexpr DWORD style =
+        WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+    HWND visualHost = CreateWindowExW(style, L"STATIC", L"cand-visual", WS_POPUP, 0, 0, 1, 1, hwnd_, nullptr,
+                                      GetModuleHandleW(nullptr), nullptr);
+    if (!visualHost)
+        return;
+    if (!SetLayeredWindowAttributes(visualHost, 0, 255, LWA_ALPHA))
+    {
+        DestroyWindow(visualHost);
+        return;
+    }
+    impl_->visualHost = visualHost;
+    SyncVisualHost();
+    impl_->resources.DiscardTarget();
+    if (!impl_->resources.EnsureForComposition(visualHost))
+    {
+        SetBandClickThrough(false);
+    }
+}
+
+HWND CandidatePresenter::RenderHost() const
+{
+    return impl_->visualHost ? impl_->visualHost : hwnd_;
+}
+
+void CandidatePresenter::SyncVisualHost()
+{
+    if (!impl_->visualHost)
+        return;
+    RECT owner{};
+    RECT visual{};
+    if (GetWindowRect(hwnd_, &owner) && GetWindowRect(impl_->visualHost, &visual) && !EqualRect(&owner, &visual))
+    {
+        SetWindowPos(impl_->visualHost, nullptr, owner.left, owner.top, owner.right - owner.left,
+                     owner.bottom - owner.top, SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER);
+    }
+}
+
+void CandidatePresenter::SetHostsCloaked(bool cloaked)
+{
+    if (!impl_)
+    {
+        SetCandidateHostCloaked(cloaked);
+        return;
+    }
+    if (impl_->candidateCloaked != cloaked && SetCandidateHostCloaked(cloaked))
+        impl_->candidateCloaked = cloaked;
+    if (!impl_->visualHost || impl_->visualCloaked == cloaked)
+        return;
+
+    const BOOL value = cloaked ? TRUE : FALSE;
+    if (SUCCEEDED(DwmSetWindowAttribute(impl_->visualHost, DWMWA_CLOAK, &value, sizeof(value))))
+        impl_->visualCloaked = cloaked;
+    if (!cloaked && !IsWindowVisible(impl_->visualHost))
+    {
+        ShowWindow(impl_->visualHost, SW_SHOWNOACTIVATE);
+    }
+}
+
+void CandidatePresenter::UpdateInputRegion(const RECT &client, float dpi)
+{
+    if (!impl_->visualHost)
+        return;
+
+    std::vector<RECT> rects;
+    const auto addBounds = [&](const msimeui::RectF &bounds) {
+        const RECT pixels = msimeui::ToRectPixels(bounds, dpi);
+        RECT hit{};
+        if (!IntersectRect(&hit, &pixels, &client))
+            return;
+        // Consecutive candidates can share a row with no space between them.
+        // Their internal edges can move without changing the native hit region.
+        if (!rects.empty() && rects.back().top == hit.top && rects.back().bottom == hit.bottom &&
+            rects.back().right == hit.left)
+            rects.back().right = hit.right;
+        else
+            rects.push_back(hit);
+    };
+    if (impl_->list)
+    {
+        for (size_t i = 0; impl_->list->GetItem(i); ++i)
+            addBounds(impl_->list->GetItemBounds(i));
+    }
+    if (impl_->pager)
+        addBounds(impl_->pager->GetBounds());
+    if (impl_->expandToggle)
+        addBounds(impl_->expandToggle->GetBounds());
+    if (expanded_ && impl_->expandScroller)
+        addBounds(impl_->expandScroller->GetBounds());
+    if (impl_->contextMenuOpen)
+        addBounds(impl_->contextMenu->GetBounds());
+    if (impl_->contextSubmenuOpen)
+        addBounds(impl_->contextSubmenu->GetBounds());
+
+    auto &previous = impl_->inputRegionRects;
+    if (previous && std::equal(rects.begin(), rects.end(), previous->begin(), previous->end(),
+                               [](const RECT &a, const RECT &b) { return EqualRect(&a, &b); }))
+        return;
+
+    HRGN region = CreateRectRgn(0, 0, 0, 0);
+    HRGN part = CreateRectRgn(0, 0, 0, 0);
+    bool ready = region && part;
+    for (const RECT &rect : rects)
+    {
+        if (!ready || !SetRectRgn(part, rect.left, rect.top, rect.right, rect.bottom) ||
+            CombineRgn(region, region, part, RGN_OR) == ERROR)
+        {
+            ready = false;
+            break;
+        }
+    }
+    if (part)
+        DeleteObject(part);
+    if (ready)
+    {
+        // Suppress the derived move/size notifications. Changing the hit shape
+        // does not resize either HWND or require another frame.
+        impl_->settingInputRegion = true;
+        const bool applied = SetWindowRgn(hwnd_, region, FALSE) != 0;
+        impl_->settingInputRegion = false;
+        if (applied)
+        {
+            previous = std::move(rects);
+            return;
+        }
+    }
+    if (region)
+    {
+        DeleteObject(region);
+    }
 }
 
 std::uint64_t CandidatePresenter::FillItemsFromUi()
@@ -926,19 +1093,32 @@ void CandidatePresenter::PlaceAndShow(POINT caret, float widthDip, float heightD
     const int firstY = onScreen && y > current.top ? current.top : y;
     // WM_SIZE from this resize would present the frame once more right before
     // the synchronous paint below; let it only resize the swap chain.
-    placingHost_ = true;
-    SetWindowPos(hwnd_, HWND_TOPMOST, firstX, firstY, hostWidthPx, hostHeightPx, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-    placingHost_ = false;
-    impl_->resources.EnsureForComposition(hwnd_);
+    impl_->parked = false;
+    if (!onScreen || firstX != current.left || firstY != current.top || hostWidthPx != current.right - current.left ||
+        hostHeightPx != current.bottom - current.top || !(GetWindowLongPtrW(hwnd_, GWL_EXSTYLE) & WS_EX_TOPMOST))
+    {
+        placingHost_ = true;
+        SetWindowPos(hwnd_, HWND_TOPMOST, firstX, firstY, hostWidthPx, hostHeightPx, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        placingHost_ = false;
+    }
+    impl_->resources.EnsureForComposition(RenderHost());
     // Consume the setters' dirty region through BeginPaint once. A failed
     // frame or an invalidation raised while rendering must remain pending.
-    InvalidateRect(hwnd_, nullptr, FALSE);
-    UpdateWindow(hwnd_);
+    if (impl_->visualHost)
+    {
+        // Even a candidate page without mouse targets still needs a paint.
+        RedrawWindow(hwnd_, nullptr, nullptr, RDW_INVALIDATE | RDW_INTERNALPAINT | RDW_UPDATENOW);
+    }
+    else
+    {
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        UpdateWindow(hwnd_);
+    }
     if (firstX != x || firstY != y)
     {
         SetWindowPos(hwnd_, nullptr, x, y, 0, 0, SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOSIZE);
     }
-    SetCandidateHostCloaked(false);
+    SetHostsCloaked(false);
     LiveSDHost::SetCandidateAnchor(
         {x + cardLeftPx, y + cardTopPx, x + cardLeftPx + cardWidthPx, y + cardTopPx + cardHeightPx}, scale);
     hasPlacementTrace_ = true;
@@ -1002,7 +1182,7 @@ void CandidatePresenter::ShowFromGlobalState(POINT caret)
         impl_->scene.ResetTypedStars();
         CloseContextMenu(false);
         StopAnimationFrames();
-        SetCandidateHostCloaked(true);
+        SetHostsCloaked(true);
         ::is_global_wnd_cand_shown = true;
         Global::SetCandidateWindowRenderedVisible(true);
         CAND_DIAG_LOGF(L"candidate-d2d show deferred: no usable caret anchor ({},{})", caret.x, caret.y);
@@ -1219,15 +1399,20 @@ void CandidatePresenter::Hide()
     // wide card, a narrower one clamped to the right screen edge sits further
     // right, so the stale card spilled onto the next monitor. Leave nothing
     // behind to show.
-    PresentEmptyFrame();
-    SetCandidateHostCloaked(true);
+    if (!impl_ || !impl_->parked)
+    {
+        PresentEmptyFrame();
+        SetHostsCloaked(true);
+        const bool parked = SetWindowPos(hwnd_, nullptr, 0, Global::INVALID_Y, 0, 0,
+                                         SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW) != 0;
+        if (impl_)
+            impl_->parked = parked;
+    }
     lastHostWidthPx_ = 0;
     lastHostHeightPx_ = 0;
     stickyCardKey_.clear();
     stickyCardWidthDip_ = 0.0f;
     stickyCardHeightDip_ = 0.0f;
-    SetWindowPos(hwnd_, nullptr, 0, Global::INVALID_Y, 0, 0,
-                 SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
 }
 
 bool CandidatePresenter::Present()
@@ -1236,12 +1421,14 @@ bool CandidatePresenter::Present()
     {
         return false;
     }
+    if (impl_->parked)
+        return true;
     RECT rc{};
     if (!GetClientRect(hwnd_, &rc))
         return false;
     const UINT width = static_cast<UINT>((std::max)(1L, rc.right));
     const UINT height = static_cast<UINT>((std::max)(1L, rc.bottom));
-    if (!impl_->resources.EnsureForComposition(hwnd_))
+    if (!impl_->resources.EnsureForComposition(RenderHost()))
     {
         if (!impl_->resources.UsesBackdropComposition())
         {
@@ -1253,7 +1440,7 @@ bool CandidatePresenter::Present()
         backdropActive_ = false;
         lastSkinFingerprint_.clear();
         impl_->resources.SetBackdropComposition(false);
-        if (!impl_->resources.EnsureForComposition(hwnd_))
+        if (!impl_->resources.EnsureForComposition(RenderHost()))
         {
             return false;
         }
@@ -1270,9 +1457,9 @@ bool CandidatePresenter::Present()
     }
     ID2D1RenderTarget *target = impl_->resources.GetRenderTarget();
     target->Clear(D2D1::ColorF(0, 0.0f));
+    const float dpi = impl_->window->GetDpi();
     if (msimeui::Scene *scene = impl_->window->GetScene())
     {
-        const float dpi = impl_->window->GetDpi();
         float layoutW = msimeui::PixelsToDips(static_cast<float>(width), dpi);
         float layoutH = msimeui::PixelsToDips(static_cast<float>(height), dpi);
         // Host HWND is larger than the card (shadow padding, 64px buckets, and a
@@ -1304,6 +1491,7 @@ bool CandidatePresenter::Present()
         impl_->resources.DiscardTarget();
         return false;
     }
+    UpdateInputRegion(rc, dpi);
     ScheduleAnimationFrame();
     return true;
 }
@@ -1437,6 +1625,7 @@ bool CandidatePresenter::HandleMessage(UINT message, WPARAM wParam, LPARAM lPara
             impl_->animationScheduler.Bind(nullptr, 0);
             if (impl_->window)
                 impl_->window->AdoptExistingHwnd(nullptr);
+            impl_.reset();
         }
         bound_ = false;
         animationClockRunning_ = false;
@@ -1453,6 +1642,11 @@ bool CandidatePresenter::HandleMessage(UINT message, WPARAM wParam, LPARAM lPara
     }
     switch (message)
     {
+    case WM_WINDOWPOSCHANGED:
+        if (impl_->settingInputRegion)
+            return true;
+        SyncVisualHost();
+        return false;
     case WM_SETTINGCHANGE: {
         const bool previouslyAnimated = impl_->resources.AreAnimationsEnabled();
         impl_->resources.SetAnimationsEnabled(skinAnimates_ && SystemAnimationsEnabled());

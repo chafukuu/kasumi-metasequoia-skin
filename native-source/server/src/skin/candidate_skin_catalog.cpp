@@ -509,7 +509,14 @@ bool ReadItemSeparators(const toml::node *node, std::optional<ItemSeparators> &o
     if (!table)
         return false;
     ItemSeparators separators;
-    if (!table->contains("color") || !ReadCssColor(*table, "color", separators.color) || separators.color.empty())
+    std::string style;
+    if (!ReadEnum(*table, "style", {"vertical", "slanted"}, style) || !table->contains("color") ||
+        !ReadCssColor(*table, "color", separators.color) || separators.color.empty())
+        return false;
+    separators.slanted = style == "slanted";
+    if (separators.slanted &&
+        (!table->contains("secondary_color") || !ReadCssColor(*table, "secondary_color", separators.secondaryColor) ||
+         separators.secondaryColor.empty()))
         return false;
     const auto readRequired = [table](const char *key, double &value) {
         if (!table->contains(key))
@@ -556,6 +563,23 @@ bool ReadBandArtwork(const toml::node *node, std::optional<BandArtwork> &out)
         !ReadSignedNumber(*table, "offset_x_dip", 0.0, offsetXDip))
         return false;
     out = std::move(artwork);
+    return true;
+}
+
+bool ReadSelectionMarker(const toml::node *node, std::optional<SelectionMarker> &out)
+{
+    if (!node)
+        return true;
+    const auto *table = node->as_table();
+    SelectionMarker marker;
+    if (!table || !table->contains("image") || !ReadResource(*table, "image", marker.image) ||
+        !IsAnimatableImagePath(marker.image))
+        return false;
+    marker.widthDip = BoundedNumber(*table, "width_dip", 64.0);
+    marker.gapDip = table->contains("gap_dip") ? BoundedNumber(*table, "gap_dip", 16.0) : 0.0;
+    if (marker.widthDip <= 0.0 || marker.gapDip < 0.0)
+        return false;
+    out = std::move(marker);
     return true;
 }
 
@@ -776,7 +800,14 @@ bool ReadLook(const toml::table &root, Package &package, std::string *error)
         if (!ReadItemSeparators(window->get("item_separators"), package.itemSeparators))
         {
             SetError(error, "candidate_window.item_separators 必须给出颜色与 0–4096 的有限 DIP 数值；"
-                            "bottom_dip 必须大于 top_dip，line_width_dip 必须大于 0，line_gap_dip 不得小于线宽");
+                            "bottom_dip 必须大于 top_dip，line_width_dip 必须大于 0，line_gap_dip 不得小于线宽；"
+                            "style 可为 vertical 或 slanted，slanted 必须给出 secondary_color");
+            return false;
+        }
+        if (!ReadSelectionMarker(window->get("selection_marker"), package.selectionMarker))
+        {
+            SetError(error, "candidate_window.selection_marker 必须给出相对图片路径与 0–64 的正宽度；"
+                            "gap_dip 必须在 0–16 DIP 内");
             return false;
         }
         if (window->contains("corner_radius_dip"))
@@ -1439,6 +1470,12 @@ std::optional<Package> Load(const std::filesystem::path &skinsRoot, const std::s
                     return std::nullopt;
                 }
             }
+        }
+        if (package.selectionMarker &&
+            !std::filesystem::is_regular_file(directory / std::filesystem::u8path(package.selectionMarker->image), ec))
+        {
+            SetError(error, "找不到 candidate_window.selection_marker.image 文件");
+            return std::nullopt;
         }
         if (!package.decorationImage.empty() &&
             !std::filesystem::is_regular_file(directory / std::filesystem::u8path(package.decorationImage), ec))

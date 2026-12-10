@@ -11,10 +11,37 @@
 #include <algorithm>
 #include <cmath>
 #include <utility>
+#include <wrl/client.h>
 
 namespace
 {
 std::wstring Widen(const std::string &text);
+
+void FillSeparatorPolygons(ID2D1RenderTarget &target, ID2D1SolidColorBrush *brush, const msimeui::RectF &card,
+                           const std::vector<CandidateSeparatorPolygonDip> &polygons)
+{
+    if (!brush || polygons.empty())
+        return;
+    Microsoft::WRL::ComPtr<ID2D1Factory> factory;
+    target.GetFactory(factory.GetAddressOf());
+    Microsoft::WRL::ComPtr<ID2D1PathGeometry> geometry;
+    Microsoft::WRL::ComPtr<ID2D1GeometrySink> sink;
+    if (!factory || FAILED(factory->CreatePathGeometry(geometry.GetAddressOf())) ||
+        FAILED(geometry->Open(sink.GetAddressOf())))
+        return;
+    for (const auto &polygon : polygons)
+    {
+        const auto point = [&card](const CandidateSeparatorPointDip &p) {
+            return D2D1::Point2F(card.x + p.x, card.y + p.y);
+        };
+        sink->BeginFigure(point(polygon.front()), D2D1_FIGURE_BEGIN_FILLED);
+        for (size_t i = 1; i < polygon.size(); ++i)
+            sink->AddLine(point(polygon[i]));
+        sink->EndFigure(D2D1_FIGURE_END_CLOSED);
+    }
+    if (SUCCEEDED(sink->Close()))
+        target.FillGeometry(geometry.Get(), brush);
+}
 
 // Visual::SetMaxWidth clamps its result after Measure(). Restrict the input too,
 // so the candidate list measures wrapped rows and their height at the card cap.
@@ -38,6 +65,9 @@ class CandidateWidthLimitedCard : public msimeui::Card
         list_ = list;
         separators_ = style;
         separatorColor_ = style ? ParseCandidateCssColor(style->color, D2D1::ColorF(0, 0.0f)) : D2D1::ColorF(0, 0.0f);
+        secondarySeparatorColor_ = style && style->slanted
+                                       ? ParseCandidateCssColor(style->secondaryColor, D2D1::ColorF(0, 0.0f))
+                                       : D2D1::ColorF(0, 0.0f);
         InvalidateVisual();
     }
 
@@ -47,6 +77,15 @@ class CandidateWidthLimitedCard : public msimeui::Card
         bandArtwork_ = artwork;
         bandBackground_ = artwork ? packageRoot + Widen(artwork->background) : std::wstring();
         bandForeground_ = artwork ? packageRoot + Widen(artwork->foreground) : std::wstring();
+        InvalidateVisual();
+    }
+
+    void SetSelectionMarker(const std::wstring &packageRoot,
+                            const std::optional<CandidateSkinCatalog::SelectionMarker> &marker)
+    {
+        markerImage_ = marker ? packageRoot + Widen(marker->image) : std::wstring();
+        markerWidthDip_ = marker ? static_cast<float>(marker->widthDip) : 0.0f;
+        markerGapDip_ = marker ? static_cast<float>(marker->gapDip) : 0.0f;
         InvalidateVisual();
     }
 
@@ -64,7 +103,10 @@ class CandidateWidthLimitedCard : public msimeui::Card
         msimeui::Card::Render(deviceResources);
         const auto list = list_.lock();
         ID2D1RenderTarget *target = deviceResources.GetRenderTarget();
-        if (!target || !list || !separators_ || separatorColor_.a <= 0.0f)
+        if (!target || !list)
+            return;
+        RenderSelectionMarker(deviceResources, *target, *list);
+        if (!separators_ || separatorColor_.a <= 0.0f)
             return;
         ID2D1SolidColorBrush *brush = deviceResources.GetSolidColorBrush(separatorColor_);
         if (!brush)
@@ -77,18 +119,47 @@ class CandidateWidthLimitedCard : public msimeui::Card
             items.push_back({bounds.x, bounds.y, bounds.width, bounds.height});
         }
         const msimeui::RectF card = GetBounds();
-        const auto lines = CandidateItemSeparatorLinesFromBounds(
-            {card.x, card.y, card.width, card.height}, items, static_cast<float>(separators_->topDip),
-            static_cast<float>(separators_->bottomDip), static_cast<float>(separators_->lineWidthDip),
-            static_cast<float>(separators_->lineGapDip));
+        const CandidateItemRectDip bounds{card.x, card.y, card.width, card.height};
+        const float top = static_cast<float>(separators_->topDip);
+        const float bottom = static_cast<float>(separators_->bottomDip);
+        const float width = static_cast<float>(separators_->lineWidthDip);
+        const float gap = static_cast<float>(separators_->lineGapDip);
         // Both text and separators use this render target, layout and present.
         // No timer, diagnostic log or companion-window repaint is involved.
+        if (separators_->slanted)
+        {
+            const auto polygons = CandidateSlantedSeparatorsFromBounds(bounds, items, top, bottom, width, gap);
+            FillSeparatorPolygons(*target, deviceResources.GetSolidColorBrush(secondarySeparatorColor_), card,
+                                  polygons.secondary);
+            FillSeparatorPolygons(*target, brush, card, polygons.primary);
+            return;
+        }
+        const auto lines = CandidateItemSeparatorLinesFromBounds(bounds, items, top, bottom, width, gap);
         for (const auto &line : lines)
             target->DrawLine(D2D1::Point2F(card.x + line.x, card.y + line.top),
                              D2D1::Point2F(card.x + line.x, card.y + line.bottom), brush, line.width);
     }
 
   private:
+    void RenderSelectionMarker(msimeui::DeviceResources &deviceResources, ID2D1RenderTarget &target,
+                               const msimeui::CandidateList &list) const
+    {
+        const size_t selected = list.GetSelectedIndex();
+        if (markerImage_.empty() || !list.GetItem(selected))
+            return;
+        D2D1_SIZE_F imageSize{};
+        auto *bitmap = deviceResources.GetBitmapFromFile(markerImage_, &imageSize);
+        if (!bitmap)
+            return;
+        const auto item = list.GetItemBounds(selected);
+        const auto marker = CandidateSelectionMarkerBounds({item.x, item.y, item.width, item.height}, markerWidthDip_,
+                                                           markerGapDip_, imageSize.width, imageSize.height);
+        if (marker)
+            target.DrawBitmap(bitmap,
+                              D2D1::RectF(marker->x, marker->y, marker->x + marker->width, marker->y + marker->height),
+                              1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+    }
+
     void RenderBandArtwork(msimeui::DeviceResources &deviceResources)
     {
         ID2D1RenderTarget *target = deviceResources.GetRenderTarget();
@@ -127,9 +198,13 @@ class CandidateWidthLimitedCard : public msimeui::Card
     std::weak_ptr<msimeui::CandidateList> list_;
     std::optional<CandidateSkinCatalog::ItemSeparators> separators_;
     D2D1_COLOR_F separatorColor_ = D2D1::ColorF(0, 0.0f);
+    D2D1_COLOR_F secondarySeparatorColor_ = D2D1::ColorF(0, 0.0f);
     std::optional<CandidateSkinCatalog::BandArtwork> bandArtwork_;
     std::wstring bandBackground_;
     std::wstring bandForeground_;
+    std::wstring markerImage_;
+    float markerWidthDip_ = 0.0f;
+    float markerGapDip_ = 0.0f;
 };
 
 D2D1_COLOR_F WithAlpha(D2D1_COLOR_F color, float alpha)
@@ -1019,8 +1094,11 @@ CandidateSkinScene::Result CandidateSkinScene::Apply(const Settings &settings)
     std::static_pointer_cast<CandidateWidthLimitedCard>(card_)->SetCardMaxWidth(cardMaxWidthDip);
     std::static_pointer_cast<CandidateWidthLimitedCard>(card_)->SetItemSeparators(
         list_, horizontalLayout && package ? package->itemSeparators : std::nullopt);
+    result.hasBandArtwork = horizontalLayout && package && package->bandArtwork.has_value();
     std::static_pointer_cast<CandidateWidthLimitedCard>(card_)->SetBandArtwork(
         packageRoot, horizontalLayout && package ? package->bandArtwork : std::nullopt);
+    std::static_pointer_cast<CandidateWidthLimitedCard>(card_)->SetSelectionMarker(
+        packageRoot, horizontalLayout && package ? package->selectionMarker : std::nullopt);
     if (panelImage)
     {
         // CSS border-image 语义：切片以源图像素计，边宽以 DIP 计，fill 决定是否画中心块。

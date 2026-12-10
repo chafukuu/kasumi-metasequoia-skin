@@ -164,6 +164,8 @@ struct FreeDecoration
 struct ItemSeparators
 {
     std::string color;
+    std::string secondaryColor;
+    bool slanted = false;
     double topDip = 0.0;
     double bottomDip = 0.0;
     double lineWidthDip = 0.0;
@@ -181,6 +183,13 @@ struct BandArtwork
     double heightDip = 0.0;
     double offsetYDip = 0.0;
     double foregroundRightClipDip = 0.0;
+};
+
+struct SelectionMarker
+{
+    std::string image;
+    double widthDip = 0.0;
+    double gapDip = 0.0;
 };
 
 // Optional, zero-measure foreground particles. All coordinates are relative to the candidate card in DIPs.
@@ -312,6 +321,7 @@ struct Package
     CandidateGeometry verticalGeometry;
     std::optional<ItemSeparators> itemSeparators;
     std::optional<BandArtwork> bandArtwork;
+    std::optional<SelectionMarker> selectionMarker;
     // 覆盖基础皮肤的悬浮工具栏外框圆角与图标悬停底色的圆角；未设置时沿用基础皮肤。
     std::optional<double> toolbarCornerRadiusDip;
     std::optional<double> toolbarIconCornerRadiusDip;

@@ -51,11 +51,11 @@ bool IsSystemLightDarkToggle(UINT message, LPARAM lParam)
 // The small-window hosts start shown but DWM-cloaked, and every hide of the
 // candidate window is a cloak as well: each presenter uncloaks its host when it
 // actually has something to show.
-void SetHostWindowCloaked(HWND hwnd, bool cloaked)
+bool SetHostWindowCloaked(HWND hwnd, bool cloaked)
 {
     if (!hwnd)
     {
-        return;
+        return false;
     }
     BOOL value = cloaked ? TRUE : FALSE;
     const HRESULT hr = DwmSetWindowAttribute(hwnd, DWMWA_CLOAK, &value, sizeof(value));
@@ -64,6 +64,7 @@ void SetHostWindowCloaked(HWND hwnd, bool cloaked)
         CAND_DIAG_LOGF(L"candidate-frame cloak requested={} hr={:#x} actual={} tick={}", cloaked,
                        static_cast<unsigned>(hr), IsHostWindowCloaked(hwnd), GetTickCount64());
     }
+    return SUCCEEDED(hr);
 }
 
 // A cloaked host is still "visible" to IsWindowVisible and still reports its
@@ -160,9 +161,9 @@ std::wstring DescribeFloatingToolbarHostState()
 }
 } // namespace ime_windows_detail
 
-void SetCandidateHostCloaked(bool cloaked)
+bool SetCandidateHostCloaked(bool cloaked)
 {
-    SetHostWindowCloaked(::global_hwnd, cloaked);
+    return SetHostWindowCloaked(::global_hwnd, cloaked);
 }
 
 std::wstring DescribeCandidateHostState()

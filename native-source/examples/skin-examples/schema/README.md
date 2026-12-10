@@ -40,6 +40,8 @@
 - `top_dip` / `bottom_dip`：相对卡片顶边的线段起止位置，`0`–`4096` 的有限 DIP 数值，`bottom_dip` 必须大于 `top_dip`；线段被限制在卡片高度之内
 - `line_width_dip`：每条线的宽度，`0`–`4096` 的有限 DIP 数值，不含 `0`
 - `line_gap_dip`：双线的中心距，`0`–`4096` 的有限 DIP 数值，不得小于线宽
+- `style`：默认 `vertical`；`slanted` 以一长一短的斜线绘制，以上述起止位置和线宽为长线规格
+- `secondary_color`：`slanted` 样式的短线颜色，使用下文的颜色格式
 
 ```toml
 [candidate_window.item_separators]
@@ -49,6 +51,14 @@ bottom_dip = 38.25
 line_width_dip = 0.4875
 line_gap_dip = 1.05
 ```
+
+### `[candidate_window.selection_marker]`（可选）
+
+在横排候选窗中，将图片居中绘制在当前候选项上方。图片随当前候选项移动，尺寸使用 DIP。
+
+- `image` 使用皮肤目录内的相对图片路径，支持透明 PNG
+- `width_dip` 为显示宽度，取大于 0 且不超过 64 的值，图片等比例缩放
+- `gap_dip` 为图片底部到候选项顶部的距离，范围 0–16，默认 0
 
 ### `[candidate_window.band_artwork]`（可选）
 

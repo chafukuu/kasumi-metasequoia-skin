@@ -71,7 +71,7 @@ struct SuppressCandidateDpiChange
 
 // ime_windows.cpp
 bool IsSystemLightDarkToggle(UINT message, LPARAM lParam);
-void SetHostWindowCloaked(HWND hwnd, bool cloaked);
+bool SetHostWindowCloaked(HWND hwnd, bool cloaked);
 bool IsHostWindowCloaked(HWND hwnd);
 std::wstring DescribeFloatingToolbarHostState();
 

@@ -26,7 +26,7 @@ void ShowLiveSDContextMenu(POINT screenPoint);
 void HideLiveSDContextMenu();
 LRESULT CALLBACK WndProcFtbWindow(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
 LRESULT CALLBACK WndProcCaretStateWindow(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
-void SetCandidateHostCloaked(bool cloaked);
+bool SetCandidateHostCloaked(bool cloaked);
 // reason identifies the trigger in the floating-toolbar diagnostic trace. The
 // whole class of bugs here is "nothing ever called this", so the caller has to
 // be recoverable from the log.

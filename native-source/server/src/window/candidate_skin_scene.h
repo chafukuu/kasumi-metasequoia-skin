@@ -182,6 +182,7 @@ class CandidateSkinScene
         // Zero means unconstrained. Applies only to the horizontal candidate card.
         float cardMaxWidthDip = 0.0f;
         bool reserveMaxWidth = false;
+        bool hasBandArtwork = false;
         bool fitContent = false;
         int expandRows = CandidateSkinCatalog::kDefaultExpandRows;
         float expandRowStepDip = 30.0f;

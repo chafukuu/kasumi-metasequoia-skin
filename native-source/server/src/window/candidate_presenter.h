@@ -34,6 +34,11 @@ class CandidatePresenter
 
     void RebuildScene();
     void ApplySkin();
+    void SetBandClickThrough(bool enabled);
+    HWND RenderHost() const;
+    void SyncVisualHost();
+    void SetHostsCloaked(bool cloaked);
+    void UpdateInputRegion(const RECT &client, float dpi);
     bool ConsumeTypedStarInput();
     // Returns the generation of the snapshot that was actually rendered, so the caller can echo it
     // back to Global::rendered_candidate_page_generation once the paint is on screen.

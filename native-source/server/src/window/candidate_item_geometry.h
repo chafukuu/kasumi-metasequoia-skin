@@ -4,6 +4,7 @@
 #include <cmath>
 #include <iomanip>
 #include <locale>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -24,6 +25,22 @@ struct CandidateMainRowGeometry
     // The first item's left and the last item's right; empty for no valid row.
     std::vector<float> rangeDip;
 };
+
+inline std::optional<CandidateItemRectDip> CandidateSelectionMarkerBounds(const CandidateItemRectDip &item,
+                                                                          float widthDip, float gapDip,
+                                                                          float imageWidth, float imageHeight)
+{
+    if (!(item.width > 0.0f && item.height > 0.0f && widthDip > 0.0f && gapDip >= 0.0f && imageWidth > 0.0f &&
+          imageHeight > 0.0f))
+        return std::nullopt;
+    const float width = (std::min)(item.width, widthDip);
+    const float height = width * (imageHeight / imageWidth);
+    const float x = item.x + (item.width - width) * 0.5f;
+    const float y = item.y - gapDip - height;
+    if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(width) || !(height > 0.0f && height <= 128.0f))
+        return std::nullopt;
+    return CandidateItemRectDip{x, y, width, height};
+}
 
 inline CandidateMainRowGeometry CandidateMainRowGeometryFromBounds(const CandidateItemRectDip &card,
                                                                    const std::vector<CandidateItemRectDip> &items)

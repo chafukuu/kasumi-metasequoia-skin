@@ -3,6 +3,7 @@
 #include "window/candidate_item_geometry.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <vector>
 
@@ -44,4 +45,61 @@ inline std::vector<CandidateItemSeparatorLineDip> CandidateItemSeparatorLinesFro
         lines.push_back({edge + halfGap, top, bottom, lineWidthDip});
     }
     return lines;
+}
+
+struct CandidateSeparatorPointDip
+{
+    float x;
+    float y;
+};
+
+using CandidateSeparatorPolygonDip = std::array<CandidateSeparatorPointDip, 6>;
+
+struct CandidateSlantedSeparatorsDip
+{
+    std::vector<CandidateSeparatorPolygonDip> primary;
+    std::vector<CandidateSeparatorPolygonDip> secondary;
+};
+
+inline CandidateSlantedSeparatorsDip CandidateSlantedSeparatorsFromBounds(
+    const CandidateItemRectDip &card, const std::vector<CandidateItemRectDip> &items, float topDip, float bottomDip,
+    float lineWidthDip, float lineGapDip)
+{
+    // Reuse the vertical pair's validation, clamped height and current row boundaries.
+    const auto lines = CandidateItemSeparatorLinesFromBounds(card, items, topDip, bottomDip, lineWidthDip, lineGapDip);
+    CandidateSlantedSeparatorsDip result;
+    const auto polygon = [](float x, float top, float bottom, float width) -> CandidateSeparatorPolygonDip {
+        constexpr float slope = 2.65f / 17.0f;
+        const float length = bottom - top;
+        const float lowerX = x + slope * length;
+        const float taper = (std::min)(1.5f, length * 0.25f);
+        const float half = width * 0.5f;
+        return {{{x, top},
+                 {x + half, top + taper},
+                 {lowerX + half, bottom - taper},
+                 {lowerX, bottom},
+                 {lowerX - half, bottom - taper},
+                 {x - half, top + taper}}};
+    };
+
+    for (size_t i = 0; i < lines.size(); i += 2)
+    {
+        const auto &line = lines[i];
+        const float edge = (line.x + lines[i + 1].x) * 0.5f;
+        const float primaryX = edge + 0.05f;
+        const float secondaryX = primaryX - lineGapDip;
+        const float inset = (line.bottom - line.top) * 0.15f;
+        const auto primary = polygon(primaryX, line.top, line.bottom, lineWidthDip);
+        const auto secondary = polygon(secondaryX, line.top + inset, line.bottom - inset, lineWidthDip * 0.75f);
+        const auto inside = [&card](const CandidateSeparatorPointDip &point) {
+            return point.x >= 0.0f && point.x <= card.width;
+        };
+        if (std::all_of(primary.begin(), primary.end(), inside) &&
+            std::all_of(secondary.begin(), secondary.end(), inside))
+        {
+            result.primary.push_back(primary);
+            result.secondary.push_back(secondary);
+        }
+    }
+    return result;
 }
